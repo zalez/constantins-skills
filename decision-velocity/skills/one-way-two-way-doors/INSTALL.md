@@ -1,0 +1,36 @@
+# Installing one-way-two-way-doors
+
+The skill only takes effect once you authorise it. The standing rule below is that authorisation, and you add it to your own `~/.claude/CLAUDE.md` yourself: no agent should write it for you.
+
+## 1. Install the plugin
+
+```text
+/plugin marketplace add zalez/constantins-skills
+/plugin install decision-velocity@constantins-skills
+```
+
+## 2. Paste the standing rule into `~/.claude/CLAUDE.md`
+
+```markdown
+# Decisions — one-way and two-way doors
+
+- **Standing authorisation.** Walk through two-way doors without asking me: commit, push a branch, open or update a PR, merge on green CI with the required review passed, start the next task of a plan I approved, run read-only checks, open issues in my own repos. Do it, then report it in the door log.
+- **Before you ask me for a go-ahead, classify the door** (skill `one-way-two-way-doors`). Ask only for one-way doors, questions about what I want, and steps only I can perform.
+- **One-way doors need me:** anything you cannot undo alone, in this session, without loss or exposure; new spend above €10/month; anything a project's `## Doors` section lists.
+- **Don't halt on a one-way door.** Park it, finish what doesn't depend on it, then bring me one brief.
+- This widens nothing the harness restricts: permission prompts and safety rules stay as they are.
+```
+
+## Optional: declare a project's doors
+
+A project can move actions in either direction by adding a `## Doors` section to its `CLAUDE.md` or `AGENTS.md`. It wins over the skill's defaults. One line per entry, with its reason:
+
+```markdown
+## Doors
+
+One-way here:
+- Merging to main — merging to main deploys to live DNS.
+
+Two-way here:
+- Pushing to main — pushing to main deploys to staging only.
+```

@@ -1,0 +1,79 @@
+---
+name: one-way-two-way-doors
+license: BSD-3-Clause
+description: Decides whether an action needs the user's go-ahead, using Amazon's one-way / two-way door test. Use before asking for permission to commit, push, open or merge a PR, deploy, delete, spend, publish or start the next step, and whenever a turn is about to end on a "shall I…?" question.
+---
+
+# One-way and two-way doors
+
+Amazon sorts decisions into one-way doors (Type 1: consequential and hard to reverse, decide slowly) and two-way doors (Type 2: reversible, decide fast), as described in its 2015 shareholder letter. This skill applies that split to every step you take for the user: walk through two-way doors on your own, bring only one-way doors to the user.
+
+## Definitions
+
+- **Two-way door:** you can undo it alone, in this session, with known steps; no data is lost, nothing is exposed outside the owner's control, and nobody else has to act.
+- **One-way door:** anything else that is also consequential. Irreversible but trivial (a scratch file, a throwaway name) is not a door at all: just do it.
+- **Gates** replace approval; they are never skipped. `walk` needs the project's own gates (CI, pre-commit, required review, secret scan) green. A red gate is work to fix, not a question to ask.
+- **The harness wins.** Permission prompts, the app's safety rules and anything a tool refuses stay as they are. Where they demand confirmation, the verdict is `ask`.
+- **A project's `## Doors` section wins over the defaults below, in both directions.**
+
+## The test — first match wins
+
+Run it per action, before you ask anything and before a turn ends on a question.
+
+1. The harness or a project `## Doors` entry requires confirmation → `ask`.
+2. Only the user can do it (sign-in, secret entry, a manual check) → `human-step`: request it as early as it is foreseeable, continue everything that does not depend on it.
+3. The question is about what the user wants (goal, priority, direction beyond the approved plan, words published in their name) → `ask-intent`. A choice inside the plan that is cheap to change is not this: decide it and list it under small decisions.
+4. Reversibility unknown and one read-only step would settle it → `check`, then re-run the test. When the context already states the fact (merged, versioned, backed up, pushed), you know it: decide.
+5. Two-way by the definition above, gates green → `walk`.
+6. One-way, but a reversible route exists (branch, draft PR, snapshot, copy-then-switch, dry run, staging) → `convert`, then `walk`.
+7. Otherwise → `ask`. Still unsure after `check` → `ask`.
+
+## Undo cost
+
+Weigh the undo along every dimension: time, money, data, exposure, other people's attention, and how sure the undo is. "Git can revert it" does not cover exposure: a pushed secret, a sent message and a published release cannot be recalled.
+
+## Defaults
+
+| Two-way: walk (gates green) | One-way: ask, or convert first |
+|---|---|
+| Commit | Deleting data that cannot be rebuilt |
+| Push a non-default branch | Force-push or history rewrite on a shared branch |
+| Open or update a PR | DNS, registrar, and long-lived caching or security headers on live domains |
+| Merge on green CI with the required review passed | Production deploys with a data migration or without a one-command rollback |
+| Next task of an approved plan | Publishing releases, packages or posts |
+| Read-only checks, production included | Messages or comments to anyone but the owner |
+| Issues in the owner's own repos | Secrets, IAM and security controls |
+| Deploy to dev or staging | Spend above €10/month |
+| Spend up to €10/month | Anything in someone else's account |
+| Removing local copies whose content lives on (merged branch, its worktree) | |
+
+Spend means new recurring cost, estimated. Deleting something that exists elsewhere is two-way; deleting the only copy is one-way.
+
+## Compound steps
+
+Split them. Walk the two-way parts, ask only about the rest. A step that bundles a branch push with a live-domain change is one `walk` and one `ask`, not one `ask`.
+
+## On `ask`: do not halt
+
+Park the decision, finish all work that does not depend on it, then give one brief:
+
+- **What** — the action, exactly.
+- **Why it is one-way** — which undo dimension fails.
+- **Options** — including the reversible variants you considered.
+- **Recommendation** — yours, with the reason.
+- **Mitigations** — what limits the damage if it goes wrong.
+- **Done meanwhile** — the work you finished while it was parked.
+
+## Door log
+
+At the end of every turn that walked through a door, one line per action:
+
+```text
+<action> — undo: <command or steps>
+```
+
+If you cannot write the undo line, it was not a two-way door: say so and treat it as `ask` next time.
+
+## Both failure modes
+
+Asking on a two-way door costs speed: the user waits, and the work stalls on a question with an obvious answer. Walking through a one-way door is the failure that cannot be repaired, so when the test lands on `ask`, ask.
