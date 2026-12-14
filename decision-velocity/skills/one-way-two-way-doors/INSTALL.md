@@ -1,6 +1,6 @@
 # Installing one-way-two-way-doors
 
-The skill only takes effect once you authorise it. The standing rule below is that authorisation, and you add it to your own `~/.claude/CLAUDE.md` yourself: no agent should write it for you.
+The skill only takes effect once you authorise it. The standing rule below is that authorisation. Add it to your `~/.claude/CLAUDE.md` yourself, or let an agent apply it only after you have read the exact text and said yes. An agent must never add or widen it on its own.
 
 ## 1. Install the plugin
 
@@ -14,7 +14,7 @@ The skill only takes effect once you authorise it. The standing rule below is th
 ```markdown
 # Decisions — one-way and two-way doors
 
-- **Standing authorisation.** Walk through two-way doors without asking me: commit, push a branch, open or update a PR, merge on green CI with the required review passed, start the next task of a plan I approved, run read-only checks, open issues in my own repos. Do it, then report it in the door log.
+- **Standing authorisation.** Walk through two-way doors without asking me: commit, push a non-default branch, open or update a PR, merge on green CI with the required review passed, start the next task of a plan I approved, run read-only checks, open issues in my own repos. Do it, then report it in the door log.
 - **Before you ask me for a go-ahead, classify the door** (skill `one-way-two-way-doors`). Ask only for one-way doors, questions about what I want, and steps only I can perform.
 - **One-way doors need me:** anything you cannot undo alone, in this session, without loss or exposure; new spend above €10/month; anything a project's `## Doors` section lists.
 - **Don't halt on a one-way door.** Park it, finish what doesn't depend on it, then bring me one brief.
