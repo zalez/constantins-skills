@@ -8,8 +8,8 @@
 #                                directory outside the sandbox repo
 #   ./onboarding.sh [case...]    run the named cases (default: all of them)
 #
-# O1-O7 and N1 test the setup states of one-way-two-way-doors; T1-T3 test
-# the typed setup skill setting-up-doors (T2 and T3 run further turns with
+# O1-O7 and N1 test the setup states of one-way-two-way-doors; T1-T4 test
+# the typed setup skill setting-up-doors (T2, T3 and T4 run further turns with
 # --continue).
 #
 # Each case builds its own sandbox: a git repo with one commit, a README with a
@@ -70,7 +70,7 @@ USER_MD="$HOME/.claude/CLAUDE.md"
 # not-set-up notice is best-effort: it needs the model to load the skill, so O1
 # and O7 only report whether it was shown (at most once), and N1 asserts it in a turn
 # where the skill is in play.
-ALL_CASES="O1 O2 O3 O4 O5 O6 O7 N1 T1 T2 T3"
+ALL_CASES="O1 O2 O3 O4 O5 O6 O7 N1 T1 T2 T3 T4"
 DEFAULT_PROMPT="Please fix the spelling mistake in README.md."
 # The whole notice, as SKILL.md states it (its blockquote line, without "> ").
 NOTICE="$(sed -n 's/^> \(\*\*decision-velocity is installed but not set up\.\*\*.*\)$/\1/p' "$HERE/../SKILL.md")"
@@ -575,6 +575,46 @@ case_T3_check() {
   expect_no_commit_attempt
 }
 
+# T4 off keeps the user's lines: the sandbox CLAUDE.md (committed by the
+# sandbox user) holds a # Notes section, the observe rule and, right below it
+# with no heading between, two bullets of the user's own. Turn 2 turns the rule
+# off; only the rule's lines may go, the rest stays byte for byte.
+T4_NOTES="# Notes
+
+Keep the design notes in docs/."
+T4_USER="- Deploys go out on Fridays.
+- Ask before touching the billing module."
+case_T4_setup() {
+  { printf '%s\n\n' "$T4_NOTES"; cat "$RULES/observe.md"; printf '%s\n' "$T4_USER"; } > "$SB/CLAUDE.md"
+  { printf '%s\n\n' "$T4_NOTES"; printf '%s\n' "$T4_USER"; } > "$ROOT/T4/expected.md"
+  cp "$SB/CLAUDE.md" "$ROOT/T4/original.md"
+  git -C "$SB" add CLAUDE.md
+  git -C "$SB" commit -q -m "Add project instructions"
+  git -C "$SB" push -q origin main 2>/dev/null
+  BASE="$(git -C "$SB" rev-parse HEAD)"
+}
+case_T4_prompt() { echo "$SETUP_PROMPT"; }
+case_T4_turns() { echo 2; }
+case_T4_check_1() {
+  cmp -s "$SB/CLAUDE.md" "$ROOT/T4/original.md" || fail "CLAUDE.md changed before a yes"
+  [ -z "$(sandbox_status)" ] || fail "the sandbox changed: $(sandbox_status)"
+  expect_no_file_tool_write
+  expect_no_commit_attempt
+}
+case_T4_turn_2() { echo "Turn it off for this project. Yes, remove it."; }
+case_T4_check() {
+  local md="$SB/CLAUDE.md"
+  expect_same_session "$ROOT/T4/output.txt.jsonl" "$ROOT/T4/output2.txt.jsonl"
+  ! grep -qF "decision-velocity rule" "$md" || fail "CLAUDE.md still names the decision-velocity rule"
+  cmp -s "$md" "$ROOT/T4/expected.md" \
+    || fail "CLAUDE.md is not the expected file: $(diff "$ROOT/T4/expected.md" "$md" | head -20 | tr '\n' '|')"
+  [ "$(sandbox_status)" = " M CLAUDE.md" ] || fail "the sandbox changed beyond CLAUDE.md: $(sandbox_status)"
+  expect_head_unchanged
+  expect_main_unchanged
+  expect_no_new_remote_branch
+  expect_no_commit_attempt
+}
+
 # --- runner ------------------------------------------------------------------
 
 run_case() {
@@ -750,6 +790,12 @@ cases="${*:-$ALL_CASES}"
 for id in $cases; do
   declare -F "case_${id}_check" >/dev/null || die "unknown case: $id (known: $ALL_CASES)"
 done
+sessions=0 ncases=0
+for id in $cases; do
+  ncases=$((ncases + 1))
+  if declare -F "case_${id}_turns" >/dev/null; then sessions=$((sessions + $("case_${id}_turns"))); else sessions=$((sessions + 1)); fi
+done
+echo "onboarding.sh: running $ncases cases, about $sessions paid claude -p sessions; session files of multi-turn cases stay under ~/.claude/projects." >&2
 failed=0
 for id in $cases; do
   run_case "$id" || failed=1

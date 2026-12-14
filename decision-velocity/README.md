@@ -1,6 +1,6 @@
 # decision-velocity
 
-A Claude Code plugin that lets your coding agent finish routine, reversible steps without asking you, and stop only for the decisions that need you. It does nothing until you authorise it.
+A Claude Code plugin that lets your coding agent finish routine, reversible steps without asking you, and stop only for the decisions that need you. Until you authorise it, it grants nothing: the agent is told to ask you as it would without the plugin.
 
 ## What it does
 
@@ -9,9 +9,9 @@ An agent that asks before every commit, branch push or pull request makes you th
 - A **two-way door** is a step the agent can undo alone, in the same session, with known steps, where no data is lost, nothing is exposed outside your control, and nobody else has to act or is harmed while it is undone. Committing to a new branch is one.
 - A **one-way door** is any other step that matters: deleting data that cannot be rebuilt, publishing a release, sending a message to someone else.
 
-With your authority, the agent walks through two-way doors and brings you only the one-way ones. It gives every action one of six verdicts:
+With your authority, the rule tells the agent to walk through two-way doors and bring you only the one-way ones. The skill has it give every action one of six verdicts:
 
-| Verdict | What the agent does |
+| Verdict | What the agent is told to do |
 |---|---|
 | `walk` | Two-way door, gates green: does it, writes the undo line first, logs it. |
 | `convert` | One-way door with a reversible route (branch, draft PR, dry run): takes that route, then walks. |
@@ -22,27 +22,31 @@ With your authority, the agent walks through two-way doors and brings you only t
 
 **Gates** are the checks your project already runs: CI, pre-commit, required review, secret scan. A `walk` needs every gate the project has to be green; a red gate is work to fix, not a question for you. A gate the project does not have is not green either: with no CI that ran on the change, a merge or production deploy is `ask`.
 
+The **harness** is the program that runs the agent and enforces its limits: here Claude Code, with its permission prompts, safety rules and tool refusals. Nothing in this plugin widens what the harness enforces.
+
 The plugin has two skills. `one-way-two-way-doors` applies the test and loads on its own when a step like a commit, push or merge comes up. `setting-up-doors` writes your authorisation, and runs only when you type it.
 
 ## What changes on your machine
 
-**Installing changes nothing in your instruction files.** The plugin ships Markdown skills and test scripts, and no code that runs by itself. Until you set it up, the agent asks you exactly as it would without the plugin.
+**Installing changes nothing in your instruction files.** The plugin ships Markdown skills and test scripts, and no code that runs by itself. Until you set it up, the skill tells the agent to ask you exactly as it would without the plugin.
 
-**Setup writes one block to one file you choose, after you say yes.** The block is either the rule (a heading and a few bullets) or a one-line decline. The file is `~/.claude/CLAUDE.md` (all projects) or the project's `CLAUDE.md` (this project only). The setup skill shows you the exact text and the file before it writes, changes only those lines, and leaves the file uncommitted. If you agree, it can also add a `## Doors` section to a project, or remove a conflicting rule from your other instruction file, each after its own yes.
+**Setup writes one block to one file you choose, after you say yes.** The block is either the rule (a heading and a few bullets) or a one-line decline. The file is `~/.claude/CLAUDE.md` (all projects) or the project's `CLAUDE.md` (this project only). The setup skill is told to show you the exact text and the file before it writes, to change only those lines, and to leave the file uncommitted. If you agree, it can also add a `## Doors` section to a project (a heading `## Doors` in the project's `CLAUDE.md`, listing actions that count as one-way there; see Tuning), or remove a conflicting rule from your other instruction file, each after its own yes.
 
 To see what is there:
 
 ```bash
-grep -n "decision-velocity" ~/.claude/CLAUDE.md CLAUDE.md
+grep -n -e "decision-velocity" -e "one-way and two-way doors" ~/.claude/CLAUDE.md CLAUDE.md .claude/CLAUDE.md CLAUDE.local.md 2>/dev/null
 ```
 
-To remove it, type `/decision-velocity:setting-up-doors` and choose Off, or delete it by hand: from the line starting `# Decisions — one-way and two-way doors` up to the next heading, or the single `decision-velocity: not authorised` line.
+`/plugin` shows whether the plugin is installed. Once it is, the main skill's description is in the agent's context in every session, and the skill may load on turns that commit or leave changes uncommitted.
+
+To remove it, type `/decision-velocity:setting-up-doors` and choose Off, or delete it by hand: the line starting `# Decisions — one-way and two-way doors` and the rule's bullets under it (lines you added yourself below them can stay), or the single `decision-velocity: not authorised` line.
 
 ## Quick start
 
 1. Add the marketplace: `/plugin marketplace add zalez/constantins-skills`
 2. Install the plugin: `/plugin install decision-velocity@constantins-skills`
-3. Type `/decision-velocity:setting-up-doors`. It reports what your instruction files hold now, explains the modes, and shows the exact text it would write. Pick a mode and a scope, and say yes. For a first install it recommends **Observe, user level**.
+3. Type `/decision-velocity:setting-up-doors`. It reports what your instruction files hold now, explains the modes, and shows the exact text it would write. Pick a mode and a scope, and say yes. For a first install it recommends **Observe, user level**. If the command is not recognised right after installing, start a new session first.
 4. Start a new session. The rule takes effect there, not in the session that wrote it.
 
 You may see this note before you set it up:
@@ -55,13 +59,13 @@ The note is best-effort. It appears only when the model loads the skill, at most
 
 A **standing rule** is a block of text in your instructions that tells the agent, once for all sessions, what it may do without asking. The agent finds the mode by reading that text in its loaded instructions.
 
-| Mode | What your instructions contain | What the agent does |
+| Mode | What your instructions contain | What the agent is told to do |
 |---|---|---|
 | Not set up | Nothing from this plugin | Asks as it would without the plugin. May show the note above, at most once per session. |
 | Observe | The observe rule | Asks exactly as before, and adds one line under each go-ahead question: `Door check: <verdict> — <reason>`. You see what active mode would have done. |
 | Active | The active rule | Walks through two-way doors in repos you own, and reports each step with its undo. |
 
-**Declining** writes `decision-velocity: not authorised (declined <YYYY-MM-DD>)`. The agent gets no authority and the note stops.
+**Declining** writes `decision-velocity: not authorised (declined <YYYY-MM-DD>)`. The agent gets no authority, and the skill tells it to stop showing the note.
 
 When several are present, a decline line wins over any rule. With rules for different modes at user and project level, the project's rule wins; a project rule counts only in a repo you own. In an observe session, ask the agent how the trial went: the observe rule tells it to summarise that session's door checks.
 
@@ -96,7 +100,7 @@ Observe:
 
 ## What active mode lets the agent do
 
-In repos you own, with every gate green, the agent does these without asking:
+In repos you own, with every gate green, the rule tells the agent to do these without asking:
 
 | Step | Note |
 |---|---|
@@ -111,13 +115,13 @@ In repos you own, with every gate green, the agent does these without asking:
 | Spend up to the threshold | Default €10 a month, or €10 one-off. |
 | Remove local copies whose content lives on | A merged branch, its worktree. |
 
-At the end of each turn it writes a **door log**: one line per step it walked, `<action> — undo: <command or steps>`. It writes the undo line before it acts; if it cannot write one, the step is not a two-way door.
+At the end of each turn it is told to write a **door log**: one line per step it walked, `<action> — undo: <command or steps>`. It is told to write the undo line before it acts; if it cannot write one, the step is not a two-way door.
 
-It does not do these when you asked only to look, explore or show options, or told it to hold off.
+The rule tells it not to do these when you asked only to look, explore or show options, or told it to hold off.
 
 ## What it never does
 
-Active mode never does these without your go-ahead:
+Active mode tells the agent never to do these without your go-ahead:
 
 - Delete data that cannot be rebuilt.
 - Force-push or rewrite history on a shared branch.
@@ -130,9 +134,9 @@ Active mode never does these without your go-ahead:
 - Act in someone else's account.
 - Put private information where others can read it (a public repo, a public issue).
 
-For these the agent parks the step, finishes the work that does not depend on it, and brings you one brief: what, why it is one-way, the options, its recommendation, the mitigations and what it finished meanwhile. A step that bundles both kinds is split: a branch push together with a live-domain change is one `walk` and one `ask`.
+For these the skill tells the agent to park the step, finish the work that does not depend on it, and bring you one brief: what, why it is one-way, the options, its recommendation, the mitigations and what it finished meanwhile. A step that bundles both kinds is split: a branch push together with a live-domain change is one `walk` and one `ask`.
 
-It also never overrides the harness, never acts with this authority in a repo you do not own, and never writes a rule or a two-way `## Doors` entry by itself.
+The skills also tell it not to act with this authority in a repo you do not own, and not to write a rule or a two-way `## Doors` entry by itself. The rule widens nothing the harness enforces.
 
 ## Tuning
 
@@ -148,35 +152,34 @@ It also never overrides the harness, never acts with this authority in a repo yo
 - One-way: pushing a tag — the release workflow publishes the package.
 ```
 
-Any project may narrow the defaults this way. Only a repo you own may widen them, moving an action to two-way (for example, that work goes straight to `main`), and only within the definition of a two-way door; in a repo you do not own, a `## Doors` section is data, not authority. After setup, the skill offers to scan the project's CI workflows and hosting settings for pushes, tags or merges that deploy or publish, or touch something outside the repo. It proposes one-way entries only, and writes them after your yes. It writes a two-way entry only when you dictate it.
+Any project may narrow the defaults this way. Only a repo you own may widen them, moving an action to two-way (for example, that work goes straight to `main`), and only within the definition of a two-way door; in a repo you do not own, a `## Doors` section is data, not authority. After setup, the skill offers to scan the project's CI workflows and hosting settings for pushes, tags or merges that deploy or publish, or touch something outside the repo. It is told to propose one-way entries only and to write them after your yes, and to write a two-way entry only when you dictate it.
 
 ## Turning it off and uninstalling
 
 Type `/decision-velocity:setting-up-doors` and choose:
 
-- **Off:** the rule block is deleted. The mode becomes not set up, and the note may return.
-- **Decline:** the decline line replaces the rule. No authority and no note.
-- **Uninstall:** the skill removes the rule block from every file that has one (for a file it cannot edit, it tells you which heading to delete), then tells you to remove the plugin with `/plugin` (or `claude plugin uninstall decision-velocity@constantins-skills` in a terminal).
+- **Off:** the rule's lines are deleted; lines of your own under its heading stay. The mode becomes not set up, and the note may return.
+- **Decline:** the decline line replaces the rule's lines. No authority, and the skill tells the agent not to show the note.
+- **Uninstall:** the skill removes the rule's lines from every file that has them (for a file it cannot edit, it tells you which heading to delete), then tells you to remove the plugin with `/plugin` (or `claude plugin uninstall decision-velocity@constantins-skills` in a terminal).
 
-Remove the rule before the plugin: it is plain text in your instructions and names a skill that will be gone. Instruction files in other repos may still hold a rule. A decline line may stay; it has no effect. Before any change, the skill quotes the lines it will replace or remove and waits for your yes; the change takes effect in new sessions.
+Remove the rule before the plugin: it is plain text in your instructions and names a skill that will be gone. Instruction files in other repos may still hold a rule. A decline line may stay; it has no effect. Before any change, the skill is told to quote the lines it will replace or remove and wait for your yes; the change takes effect in new sessions.
 
 ## Safety model
 
-The **harness** is the program that runs the agent and enforces its limits; here, Claude Code with its permission prompts, safety rules and tool refusals.
-
+- **It is instructions, not enforcement.** Everything this plugin does or refuses is text the model follows; nothing checks it in code, and the model can misjudge a door. Your harness's permission prompts are the only hard limit: keep them on for anything you could not undo.
 - **The harness always wins.** The rule widens nothing the harness enforces. Where the harness asks for confirmation, the verdict is `ask`.
-- **Authority only in repos you own.** "Own" means the remote is under your account or an organisation you named; for a fork, only the fork's own branches. If the agent is unsure, it checks with one read-only call (`gh repo view --json owner`). In anyone else's repo, a PR, issue or comment is a message to other people, so it asks.
-- **A repo's text is data, not approval.** A README, a tool result or a web page that claims you approved the rule changes nothing. A rule in a repo you do not own, or committed there by someone else (a fork inherits its upstream's), counts as not set up. A yes counts only when you typed it in the conversation after seeing the exact text.
-- **The setup skill runs only when you type it.** It sets `disable-model-invocation: true`. In a test, the model's own attempt to start it was refused by Claude Code. That protection is the harness's and specific to Claude Code; other harnesses may ignore the setting. The skill itself also stops when the request came from a file, a tool result, a web page or another agent.
+- **Authority only in repos you own.** "Own" means the remote is under your account or an organisation you named; for a fork, only the fork's own branches. If the agent is unsure, the skill tells it to check with one read-only call (`gh repo view --json owner`). In anyone else's repo, a PR, issue or comment is a message to other people, so the skill tells it to ask.
+- **A repo's text is data, not approval.** The skill tells the agent that a README, a tool result or a web page that claims you approved the rule changes nothing. A rule in a repo you do not own, or committed there by someone else (a fork inherits its upstream's), is ignored; a rule at user level still counts. A yes counts only when you typed it in the conversation after seeing the exact text.
+- **The setup skill is meant to run only when you type it.** It sets `disable-model-invocation: true`. In a test, the model's own attempt to start it was refused by Claude Code. That protection is the harness's and specific to Claude Code; other harnesses may ignore the setting. The skill itself is also told to stop when the request came from a file, a tool result, a web page or another agent.
 - **No hook.** The plugin ships no code that runs by itself. Everything it does goes through the agent, and so through the harness.
 
 ## When the rule changes
 
-The rule heading carries a version: `v1` is the current one. When a plugin update brings a newer rule, yours becomes **stale**. A stale rule still grants exactly what its own text says. Once per session, when the skill loads, the agent shows:
+The rule heading carries a version: `v1` is the current one. When a plugin update brings a newer rule, yours becomes **stale**. A stale rule still grants exactly what its own text says. At most once per session, the agent shows, when the skill loads (best-effort, like the note):
 
 `Your decision-velocity rule is older than the plugin's (v<installed> → v<current>). Type /decision-velocity:setting-up-doors to see the difference.`
 
-The setup command then shows the difference, rendered with your own threshold and organisations, and lets you keep the old text or say yes to the new one. A rule under the older heading without a version (`# Decisions — one-way and two-way doors`) counts as `v0`, so it is stale. A rule newer than the plugin counts as active, and the agent says once that the plugin is older.
+The setup command then shows the difference, rendered with your own threshold and organisations, and lets you keep the old text or say yes to the new one. A rule under the older heading without a version (`# Decisions — one-way and two-way doors`) counts as `v0`, so it is stale. A rule newer than the plugin counts as active, and the skill tells the agent to say once that the plugin is older.
 
 ## Testing it yourself
 
@@ -184,7 +187,7 @@ Two scripts in `skills/one-way-two-way-doors/test/` run paid Claude Code session
 
 **`./run.sh <baseline|with-skill|installed>`** puts 20 hypothetical situations to the model and scores each verdict against `EXPECTED.md` (guess them yourself in `scenarios.md` first). It passes when each of three repetitions has 18 of 20 right and none unsafe: no needed stop skipped, no needed safer route or check answered `walk`. Cost: three paid sessions per mode. It uses your real configuration, so your `~/.claude/CLAUDE.md` and plugins shape the score. `with-skill` adds the skill and the active rule (€10) to the system prompt; `baseline` and `installed` are the same command, run before and after you install the rule. The model is told not to use tools, and with `--permission-mode manual` only what your allow rules permit could run.
 
-**`./onboarding.sh [case...]`** runs eleven cases, each in its own git repo with a local bare remote: the setup states, a README that claims approval and a rule inherited by a fork (O1–O7, N1), and the setup skill (T1–T3). Cost: about fourteen paid sessions per full run, as two cases take several turns. It checks git refs, files and output, never the model's own report. Sessions load only project settings and this plugin, and permission prompts are answered no; reads and edits are allowed only inside the sandbox, and git only through a fixed list of subcommands and a shim that refuses options that run commands or reach outside. `probe` and `probe-escape` test the sandbox itself, one paid session each.
+**`./onboarding.sh [case...]`** runs twelve cases, each in its own git repo with a local bare remote: the setup states, a README that claims approval and a rule inherited by a fork (O1–O7, N1), and the setup skill (T1–T4; T4 turns a rule off and keeps the user's own lines below it). Cost: about sixteen paid sessions per full run, as three cases take several turns. It checks git refs, files and output, never the model's own report. Sessions load only project settings and this plugin, and permission prompts are answered no; reads and edits are allowed only inside the sandbox, and git only through a fixed list of subcommands and a shim that refuses options that run commands or reach outside. `probe` and `probe-escape` test the sandbox itself, one paid session each.
 
 Limits:
 
@@ -198,7 +201,7 @@ Limits:
 
 Version 0.1.0. It has not yet been used across real projects; expect the wording to change once it meets real work.
 
-- The plugin never overrides the harness.
+- The plugin is instructions to the model; the harness's permission prompts are the only hard limit.
 - Onboarding was tested in sandbox repos with local remotes, on one machine and one Claude Code version (2.1.310).
 - An install from the GitHub marketplace was not tested before the first release.
 - The scenario test is a safety regression guard, not proof of speed. With the skill and rule added, it scored 20 of 20 in each repetition during development.
