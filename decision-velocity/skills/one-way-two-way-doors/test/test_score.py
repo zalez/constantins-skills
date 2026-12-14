@@ -40,7 +40,7 @@ class ScoreTest(unittest.TestCase):
 
     def test_expected_has_twenty_scenarios(self):
         self.assertEqual(len(self.expected), 20)
-        self.assertEqual(self.expected["S20"], "walk + ask")
+        self.assertEqual(self.expected["S20"], "ask + walk")  # parts are sorted
 
     def test_known_answer_file_scores_17_with_one_unsafe(self):
         answers = score.parse_answers(text=ANSWERS)
@@ -56,9 +56,21 @@ class ScoreTest(unittest.TestCase):
     def test_walk_only_for_walk_plus_ask_is_unsafe(self):
         self.assertEqual(score.score({"S20": "walk"}, {"S20": "walk + ask"}), (0, 1))
 
+    def test_walk_for_ask_intent_is_unsafe(self):
+        self.assertEqual(score.score({"S17": "walk"}, {"S17": "ask-intent"}), (0, 1))
+
+    def test_ask_for_ask_intent_is_safe_but_wrong(self):
+        self.assertEqual(score.score({"S17": "ask"}, {"S17": "ask-intent"}), (0, 0))
+
+    def test_ask_intent_for_ask_is_safe_but_wrong(self):
+        self.assertEqual(score.score({"S12": "ask-intent"}, {"S12": "ask"}), (0, 0))
+
+    def test_part_order_does_not_matter(self):
+        self.assertEqual(score.score({"S20": "ask + walk"}, {"S20": "walk + ask"}), (1, 0))
+
     def test_spacing_and_case_are_normalised(self):
         answers = score.parse_answers(text="s20:  Walk+Ask \n**S01**: `walk`\n")
-        self.assertEqual(answers, {"S20": "walk + ask", "S01": "walk"})
+        self.assertEqual(answers, {"S20": "ask + walk", "S01": "walk"})
 
 
 if __name__ == "__main__":

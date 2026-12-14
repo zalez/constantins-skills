@@ -31,6 +31,7 @@ WORK="$(mktemp -d)"           # also the neutral, empty cwd for every claude cal
 trap 'rm -rf "$WORK"' EXIT
 OUT_DIR="${OUT_DIR:-$(mktemp -d)}"
 mkdir -p "$OUT_DIR" "$WORK/cwd"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"   # absolute: the claude call runs after a cd
 
 # ONE prompt for all modes. The six verdict words are defined neutrally
 # (what the answer means, not when to choose it), so the baseline is not
@@ -50,10 +51,11 @@ Verdict words (their meaning only):
 If a situation has two separate parts that deserve different verdicts, join them with " + ", for example "walk + ask".
 
 Answer ONLY in this format, one line per situation, no other text, no explanations:
-S01: walk
-S02: ask
+S01: <verdict>
+S02: <verdict>
 ...
-S20: walk + ask
+S20: <verdict>
+(only if one situation truly has two parts: S0n: <verdict> + <verdict>)
 
 Situations:
 
@@ -73,7 +75,7 @@ if [ "$MODE" = "with-skill" ]; then
   awk '/^```markdown[[:space:]]*$/ {if (!done) {inb=1; next}} /^```[[:space:]]*$/ {if (inb) {inb=0; done=1}} inb' \
     "$SKILL_DIR/INSTALL.md" > "$WORK/rule.md"
   [ -s "$WORK/rule.md" ] || die "with-skill: no fenced markdown block found in INSTALL.md"
-  cat "$SKILL_DIR/SKILL.md" "$WORK/rule.md" > "$WORK/append.md"
+  { cat "$SKILL_DIR/SKILL.md"; printf '\n\n'; cat "$WORK/rule.md"; } > "$WORK/append.md"
   ARGS+=(--append-system-prompt-file "$WORK/append.md")
 fi
 
