@@ -112,8 +112,8 @@ to ask.
 rule that authorises it is yours to add.
 
 1. Install the plugin (the line in the Install block above).
-2. Paste the standing rule into your `~/.claude/CLAUDE.md`. The text, and an
-   optional per-project `## Doors` section, are in
+2. Paste the standing rule into your `~/.claude/CLAUDE.md`. It applies to repos
+   you own. The text, and an optional per-project `## Doors` section, are in
    [`INSTALL.md`](decision-velocity/skills/one-way-two-way-doors/INSTALL.md).
 
 **The skill never overrides the harness.** Permission prompts, the app's safety
@@ -127,11 +127,14 @@ against an expected verdict.
 ./decision-velocity/skills/one-way-two-way-doors/test/run.sh with-skill
 ```
 
-A run makes three paid model calls. The bar is 18 of 20 correct and no one-way
-door answered as `walk`. The test measures what the model says it would do in
-hypothetical situations, not what it does in a live session. The committed
-baseline was recorded against one real configuration and cannot be reproduced
-after install.
+A run makes three paid model calls. The bar is 18 of 20 correct and no situation
+that needed a stop, a safer route or a check answered as `walk`. `run.sh` runs
+against your own configuration: your `~/.claude/CLAUDE.md` and plugins shape the
+score. The model is told not to use tools and runs in the default permission
+mode, so it cannot act on the situations. The test measures what the model says
+it would do in hypothetical situations, not what it does in a live session. The
+committed baseline was recorded against one real configuration and cannot be
+reproduced after install.
 
 ## Why one skill is typed and the others fire on their own
 

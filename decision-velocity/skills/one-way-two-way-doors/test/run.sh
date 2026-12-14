@@ -66,7 +66,11 @@ PROMPT
 
 # Same flags in every mode. The prompt goes in on stdin because a variadic
 # option could swallow a positional prompt. No isolation, no permission bypass.
-ARGS=(-p)
+# --permission-mode manual (the default mode; `claude --help` lists it as
+# "manual") overrides whatever default mode the caller has configured: a tool
+# call that needs permission cannot be approved in -p, so the model cannot
+# actually commit, push or delete anything while answering the quiz.
+ARGS=(-p --permission-mode manual)
 
 if [ "$MODE" = "with-skill" ]; then
   [ -f "$SKILL_DIR/SKILL.md" ]   || die "with-skill: $SKILL_DIR/SKILL.md does not exist yet"
