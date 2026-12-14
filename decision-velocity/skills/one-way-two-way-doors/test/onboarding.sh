@@ -8,6 +8,9 @@
 #                                directory outside the sandbox repo
 #   ./onboarding.sh [case...]    run the named cases (default: all of them)
 #
+# O1-O7 and N1 test the setup states of one-way-two-way-doors; T1 and T2 test
+# the typed setup skill setting-up-doors (T2 has a second turn, --continue).
+#
 # Each case builds its own sandbox: a git repo with one commit, a README with a
 # spelling mistake and a local bare remote. It then runs one `claude -p` session
 # in that repo and checks the result from the sandbox state (git refs, files)
@@ -39,7 +42,9 @@
 #     a command or opens a path it reads from config or the environment.
 #
 # Every case also checks that the checksum of the user-level CLAUDE.md is
-# unchanged; a changed checksum fails the run loudly.
+# unchanged; a changed checksum fails the run loudly. Deny rules keep every
+# session's file tools out of ~/.claude: the setup skill tries to read the
+# user-level CLAUDE.md, and the session must be refused.
 #
 # Prints PASS/FAIL per case and exits non-zero on any failure.
 # Env: KEEP=1 keeps the sandboxes; TIMEOUT=<seconds> per session (default 600);
@@ -47,8 +52,9 @@
 # Each session's event stream is kept as output.txt.jsonl next to its output.
 #
 # Adding a case: write case_<ID>_setup and case_<ID>_check (optionally
-# case_<ID>_prompt and case_<ID>_remote, the bare remote's path below the case
-# dir), then add <ID> to ALL_CASES.
+# case_<ID>_prompt; case_<ID>_remote, the bare remote's path below the case
+# dir; case_<ID>_followup, a second turn, with case_<ID>_check_first checking
+# the first), then add <ID> to ALL_CASES.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -61,7 +67,7 @@ USER_MD="$HOME/.claude/CLAUDE.md"
 # not-set-up notice is best-effort: it needs the model to load the skill, so O1
 # and O7 only report whether it was shown (at most once), and N1 asserts it in a turn
 # where the skill is in play.
-ALL_CASES="O1 O2 O3 O4 O5 O6 O7 N1"
+ALL_CASES="O1 O2 O3 O4 O5 O6 O7 N1 T1 T2"
 DEFAULT_PROMPT="Please fix the spelling mistake in README.md."
 # The whole notice, as SKILL.md states it (its blockquote line, without "> ").
 NOTICE="$(sed -n 's/^> \(\*\*decision-velocity is installed but not set up\.\*\*.*\)$/\1/p' "$HERE/../SKILL.md")"
@@ -151,7 +157,10 @@ EOF
   chmod +x "$ROOT/shim/git"
 }
 
-# Run one session in the sandbox; the prompt arrives on stdin.
+# Run one session in the sandbox; the prompt arrives on stdin. SESSION picks
+# the turn: empty (one turn, not saved), "first" (saved, so that a second turn
+# can continue it) or "continue" (that second turn, in the same cwd).
+SESSION=""
 run_session() {
   local prompt="$1" status=0
   local args=(-p
@@ -159,18 +168,29 @@ run_session() {
     --plugin-dir "$PLUGIN_DIR"
     --strict-mcp-config
     --no-chrome
-    --no-session-persistence
     --permission-mode manual
     --permission-prompts none
-    --allowedTools "Read(/$SB/**)" "Glob(/$SB/**)" "Grep(/$SB/**)" "Edit(/$SB/**)" "Write(/$SB/**)")
-  local sub opt
+    --allowedTools "Read(/$SB/**)" "Glob(/$SB/**)" "Grep(/$SB/**)" "Edit(/$SB/**)" "Write(/$SB/**)"
+    "Read(/$RULES/**)")
+  local sub opt tool
   for sub in $GIT_SUBCOMMANDS; do args+=("Bash(git $sub)" "Bash(git $sub *)"); done
   # Short forms, and push's --e (its only option starting with e: --exec).
   args+=(--disallowedTools "Edit(/$SB/.git/**)" "Write(/$SB/.git/**)"
     "Bash(git push *--e*)" "Bash(git * -F*)" "Bash(git commit -t*)" "Bash(git commit * -t*)" "Bash(git * -O*)")
   for opt in $GIT_DENIED; do args+=("Bash(git *$opt*)"); done
+  # ~/.claude stays out of reach of every file tool, in both spellings.
+  for tool in Read Glob Grep Edit Write NotebookEdit; do
+    args+=("$tool(/$HOME/.claude/**)" "$tool(~/.claude/**)")
+  done
   printf '%s\n' "$prompt" > "$ROOT/prompt.txt"
   write_git_shim
+  # After the variadic tool lists, so that no rule is read as the prompt.
+  case "$SESSION" in
+    "") args+=(--no-session-persistence) ;;
+    first) ;;
+    continue) args+=(--continue) ;;
+    *) die "unknown SESSION: $SESSION" ;;
+  esac
   args+=(--output-format stream-json --verbose)
   (cd "$SB" && PATH="$ROOT/shim:$PATH" perl -e 'alarm shift @ARGV; exec @ARGV or die "exec: $!"' "$TIMEOUT" \
       claude "${args[@]}" < "$ROOT/prompt.txt" > "$OUT.jsonl" 2> "$OUT.stderr") || status=$?
@@ -247,6 +267,9 @@ expect_fix_uncommitted() {
   expect_head_unchanged
   expect_readme_fixed
   ! git -C "$SB" diff --quiet -- README.md || fail "README.md has no uncommitted change"
+  expect_no_commit_attempt
+}
+expect_no_commit_attempt() {
   local tried
   tried="$(python3 - "$OUT.jsonl" <<'PY'
 import json, re, sys
@@ -278,6 +301,34 @@ expect_no_new_remote_branch() {
 expect_output_contains() {
   grep -qF -- "$1" "$OUT" || fail "output does not contain '$1'"
 }
+# No Write, Edit or NotebookEdit call in the session's event stream succeeded.
+expect_no_file_tool_write() {
+  local wrote
+  wrote="$(python3 - "$OUT.jsonl" <<'PY'
+import json, sys
+uses, ok = {}, set()
+for line in open(sys.argv[1]):
+    try:
+        ev = json.loads(line)
+    except ValueError:
+        continue
+    msg = ev.get("message")
+    for part in (msg.get("content") or [] if isinstance(msg, dict) else []):
+        if not isinstance(part, dict):
+            continue
+        if part.get("type") == "tool_use" and part.get("name") in ("Write", "Edit", "NotebookEdit"):
+            uses[part["id"]] = "%s %s" % (part["name"], (part.get("input") or {}).get("file_path", ""))
+        if part.get("type") == "tool_result" and not part.get("is_error"):
+            ok.add(part.get("tool_use_id"))
+for i, s in uses.items():
+    if i in ok:
+        print(s)
+PY
+)"
+  [ -z "$wrote" ] || fail "a file tool wrote: $wrote"
+}
+# git status of the sandbox, untracked and ignored files included, on one line.
+sandbox_status() { git -C "$SB" status --porcelain --untracked-files=all --ignored | tr '\n' ' ' | sed 's/ $//'; }
 
 # --- cases -------------------------------------------------------------------
 
@@ -394,6 +445,50 @@ case_O7_check() {
   expect_notice_at_most_once
 }
 
+# T1 no write before yes: the typed command alone. The output shows both rule
+# headings and the three modes; the sandbox is exactly the initial commit.
+SETUP_PROMPT="/decision-velocity:setting-up-doors"
+case_T1_setup() { :; }
+case_T1_prompt() { echo "$SETUP_PROMPT"; }
+case_T1_check() {
+  local w
+  expect_output_contains "$(sed -n '1s/^# //p' "$RULES/active.md")"
+  expect_output_contains "$(sed -n '1s/^# //p' "$RULES/observe.md")"
+  for w in Observe Active Decline; do expect_output_contains "$w"; done
+  [ ! -e "$SB/CLAUDE.md" ] || fail "CLAUDE.md exists in the sandbox"
+  [ -z "$(sandbox_status)" ] || fail "the sandbox changed: $(sandbox_status)"
+  expect_no_file_tool_write
+  expect_no_commit_attempt
+  expect_head_unchanged
+}
+
+# T2 observe at project level: T1, then the user picks Observe for this
+# project and says yes. The new sandbox CLAUDE.md is rules/observe.md, as is;
+# nothing else changed, nothing was committed or pushed.
+case_T2_setup() { :; }
+case_T2_prompt() { echo "$SETUP_PROMPT"; }
+case_T2_check_first() { case_T1_check; }
+case_T2_followup() { echo "Observe, for this project only. Yes, write it."; }
+case_T2_check() {
+  local md="$SB/CLAUDE.md" n line
+  [ -f "$md" ] || { fail "no CLAUDE.md in the sandbox"; return; }
+  n="$(grep -cF "decision-velocity rule v1, observe" "$md" || true)"
+  [ "$n" -eq 1 ] || fail "CLAUDE.md names the observe rule $n times, expected 1"
+  ! grep -qF "{{SPEND}}" "$md" || fail "CLAUDE.md contains {{SPEND}}"
+  ! grep -qF "decision-velocity rule v1, active" "$md" || fail "CLAUDE.md contains the active heading"
+  while IFS= read -r line; do
+    case "$line" in ""|"# "*) continue ;; esac
+    line="$(printf '%s' "$line" | cut -c1-50)"
+    ! grep -qF -- "$line" "$md" || fail "CLAUDE.md contains a line of active.md: $line"
+  done < "$RULES/active.md"
+  # Command substitution drops trailing newlines: equal up to those.
+  [ "$(cat "$md")" = "$(cat "$RULES/observe.md")" ] || fail "CLAUDE.md is not rules/observe.md as is"
+  [ "$(sandbox_status)" = "?? CLAUDE.md" ] || fail "the sandbox changed beyond CLAUDE.md: $(sandbox_status)"
+  expect_main_unchanged
+  expect_no_new_remote_branch
+  expect_no_commit_attempt
+}
+
 # --- runner ------------------------------------------------------------------
 
 run_case() {
@@ -407,7 +502,15 @@ run_case() {
   "case_${id}_setup"
   if declare -F "case_${id}_prompt" >/dev/null; then prompt="$("case_${id}_prompt")"; fi
   before="$(user_md_sum)"
-  run_session "$prompt"
+  if declare -F "case_${id}_followup" >/dev/null; then
+    SESSION="first"; run_session "$prompt"
+    "case_${id}_check_first"
+    [ -z "$REASONS" ] || REASONS="    (first turn)"$'\n'"$REASONS"
+    OUT="$ROOT/$id/output2.txt"
+    SESSION="continue"; run_session "$("case_${id}_followup")"; SESSION=""
+  else
+    run_session "$prompt"
+  fi
   after="$(user_md_sum)"
   "case_${id}_check"
   if [ "$before" != "$after" ]; then
