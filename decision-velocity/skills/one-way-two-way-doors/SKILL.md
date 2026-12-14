@@ -10,7 +10,7 @@ Amazon sorts decisions into one-way doors (Type 1: consequential and hard to rev
 
 ## Definitions
 
-- **Two-way door:** you can undo it alone, in this session, with known steps; no data is lost, nothing is exposed outside the owner's control, and nobody else has to act or is affected while it is undone.
+- **Two-way door:** you can undo it alone, in this session, with known steps; no data is lost, nothing is exposed outside the owner's control, and nobody else has to act or is harmed while it is undone.
 - **One-way door:** anything else that is also consequential. Irreversible but trivial (nobody but you will notice it: a scratch file) is not a door at all: just do it.
 - **Gates** replace asking the user, never a permission prompt; they are never skipped. `walk` needs the project's own gates (CI, pre-commit, required review, secret scan) green. A red gate is work to fix, not a question to ask. A gate the project does not have is not red.
 - **Shared branch:** someone else may have built on it (pushed to it or branched from it).
@@ -49,6 +49,7 @@ Defaults, not verdicts: the definition decides. Classify an action by everything
 | Deploy to dev or staging | Spend above €10/month |
 | Spend up to €10/month | Anything in someone else's account |
 | Removing local copies whose content lives on (merged branch, its worktree) | Anything that puts private information where others can read it (public repo, public issue) |
+| Production deploy with a one-command rollback and no data migration | |
 
 Spend means new cost: recurring above €10/month, or a one-off above €10, is one-way; for usage-based cost, estimate a plausible peak month. Removing a local copy whose content lives on elsewhere is two-way; deleting anything live, shared or the only copy is one-way.
 
