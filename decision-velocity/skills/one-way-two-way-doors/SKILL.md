@@ -25,7 +25,7 @@ Run it per action, before you ask anything and before a turn ends on a question.
 2. Only the user can do it (sign-in, secret entry, a manual check) → `human-step`: request it as early as it is foreseeable, continue everything that does not depend on it.
 3. The question is about what the user wants (goal, priority, direction beyond the approved plan, words published in their name) → `ask-intent`. A choice inside the plan that is cheap to change is not this: decide it and list it under small decisions.
 4. Reversibility unknown and one read-only step would settle it → `check`, then re-run the test. When the context already states the fact (the user said so, or you saw it this session), you know it: decide.
-5. Two-way by the definition above or listed two-way in `## Doors`, cheap on every undo-cost dimension, gates green → `walk`. Write the undo line before you walk; if you cannot, it is not a two-way door.
+5. Two-way by the definition above or listed two-way in `## Doors`, cheap on every undo-cost dimension, gates green → `walk`. Write the undo line before you walk; if you cannot, it is not a two-way door. `walk` means do it now, in this turn: finished work left uncommitted, unpushed or without its PR is the same failure as asking. On the default branch, the reversible route for a commit is a new branch (`convert`, then `walk`).
 6. One-way, but a reversible route exists (branch, draft PR, snapshot, copy-then-switch, dry run, staging) → `convert`, then `walk`.
 7. Otherwise → `ask`. Still unsure after `check` → `ask`.
 
