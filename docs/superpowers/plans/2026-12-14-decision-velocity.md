@@ -46,6 +46,7 @@ Small decisions (mine, change them if you disagree):
 - The two-way definition gained "or is harmed while it is undone".
 - An action is classified by what it triggers: a push, tag or merge that starts a deploy, release or publish is that deploy, release or publish.
 - One-off spend above €10 is one-way, like recurring spend above €10/month.
+- The standing rule's text moved from `INSTALL.md` to `decision-velocity/skills/setting-up-doors/rules/active.md` (onboarding plan); `INSTALL.md` no longer exists.
 - The standing rule was narrowed to repos the user owns and to working branches, and gained "Finish the step" after a sandbox run stopped with the fix uncommitted.
 - `## Doors` may widen the defaults only in the user's own projects; any project may narrow them.
 - Fork PRs to an upstream and anything that triggers a release or publish stay with the user even when the rule is read without the skill; "own" means the user's account or an org they named.

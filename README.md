@@ -114,7 +114,7 @@ rule that authorises it is yours to add.
 1. Install the plugin (the line in the Install block above).
 2. Paste the standing rule into your `~/.claude/CLAUDE.md`. It applies to repos
    you own. The text, and an optional per-project `## Doors` section, are in
-   [`INSTALL.md`](decision-velocity/skills/one-way-two-way-doors/INSTALL.md).
+   [the plugin's README](decision-velocity/README.md).
 
 **The skill never overrides the harness.** Permission prompts, the app's safety
 rules and anything a tool refuses stay as they are; where they demand

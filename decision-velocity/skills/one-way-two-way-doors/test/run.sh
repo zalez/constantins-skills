@@ -5,8 +5,9 @@
 #   ./run.sh installed   the SAME command as baseline; the two names differ only in
 #                        when you run them (before / after the standing rule is
 #                        installed in ~/.claude/CLAUDE.md)
-#   ./run.sh with-skill  normal settings + SKILL.md + the standing rule from
-#                        INSTALL.md, appended to the system prompt (for iterating)
+#   ./run.sh with-skill  normal settings + SKILL.md + the standing rule
+#                        (setting-up-doors/rules/active.md, {{SPEND}} -> €10),
+#                        appended to the system prompt (for iterating)
 #
 # The real system prompt, tool descriptions and user-level CLAUDE.md are part of
 # the behaviour under test, so nothing is isolated. Only the cwd is a neutral
@@ -74,11 +75,10 @@ ARGS=(-p --permission-mode manual)
 
 if [ "$MODE" = "with-skill" ]; then
   [ -f "$SKILL_DIR/SKILL.md" ]   || die "with-skill: $SKILL_DIR/SKILL.md does not exist yet"
-  [ -f "$SKILL_DIR/INSTALL.md" ] || die "with-skill: $SKILL_DIR/INSTALL.md does not exist yet"
-  # The standing rule is the first fenced markdown block in INSTALL.md.
-  awk '/^```markdown[[:space:]]*$/ {if (!done) {inb=1; next}} /^```[[:space:]]*$/ {if (inb) {inb=0; done=1}} inb' \
-    "$SKILL_DIR/INSTALL.md" > "$WORK/rule.md"
-  [ -s "$WORK/rule.md" ] || die "with-skill: no fenced markdown block found in INSTALL.md"
+  RULE="$(dirname "$SKILL_DIR")/setting-up-doors/rules/active.md"
+  [ -f "$RULE" ] || die "with-skill: $RULE does not exist"
+  sed 's/{{SPEND}}/€10/g' "$RULE" > "$WORK/rule.md"
+  [ -s "$WORK/rule.md" ] || die "with-skill: $RULE is empty"
   { cat "$SKILL_DIR/SKILL.md"; printf '\n\n'; cat "$WORK/rule.md"; } > "$WORK/append.md"
   ARGS+=(--append-system-prompt-file "$WORK/append.md")
 fi
