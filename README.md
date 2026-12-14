@@ -170,6 +170,10 @@ where it breaks are the most useful thing you can send.
 `delegation-brief-builder` has been in use since February 2026 and was previously
 published as a standalone `.skill` download.
 
+`decision-velocity` is new. Its scenario test passes, and the skill has been run
+in a sandbox repo, but it has not yet been used across real projects. Expect the
+door phrases to keep moving once it meets real work.
+
 ## License
 
 [BSD 3-Clause](LICENSE).
