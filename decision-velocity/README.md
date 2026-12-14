@@ -24,13 +24,13 @@ With your authority, the rule tells the agent to walk through two-way doors and 
 
 The **harness** is the program that runs the agent and enforces its limits: here Claude Code, with its permission prompts, safety rules and tool refusals. Nothing in this plugin widens what the harness enforces.
 
-The plugin has two skills. `one-way-two-way-doors` applies the test and loads on its own when a step like a commit, push or merge comes up. `setting-up-doors` writes your authorisation, and runs only when you type it.
+The plugin has two skills. `one-way-two-way-doors` applies the test and may load on its own when a step like a commit, push or merge comes up. `setting-up-doors` writes your authorisation, and runs only when you type it.
 
 ## What changes on your machine
 
 **Installing changes nothing in your instruction files.** The plugin ships Markdown skills and test scripts, and no code that runs by itself. Until you set it up, the skill tells the agent to ask you exactly as it would without the plugin.
 
-**Setup writes one block to one file you choose, after you say yes.** The block is either the rule (a heading and a few bullets) or a one-line decline. The file is `~/.claude/CLAUDE.md` (all projects) or the project's `CLAUDE.md` (this project only). The setup skill is told to show you the exact text and the file before it writes, to change only those lines, and to leave the file uncommitted. If you agree, it can also add a `## Doors` section to a project (a heading `## Doors` in the project's `CLAUDE.md`, listing actions that count as one-way there; see Tuning), or remove a conflicting rule from your other instruction file, each after its own yes.
+**Setup is told to write one block to one file you choose, and only after you say yes.** The block is either the rule (a heading and a few bullets) or a one-line decline. The file is `~/.claude/CLAUDE.md` (all projects) or the project's `CLAUDE.md` (this project only). The setup skill is told to show you the exact text and the file before it writes, to change only those lines, and to leave the file uncommitted. If you agree, it can also add a `## Doors` section to a project (a heading `## Doors` in the project's `CLAUDE.md`, listing actions that count as one-way there; see Tuning), or remove a conflicting rule from your other instruction file, each after its own yes.
 
 To see what is there:
 
@@ -119,7 +119,7 @@ At the end of each turn it is told to write a **door log**: one line per step it
 
 The rule tells it not to do these when you asked only to look, explore or show options, or told it to hold off.
 
-## What it never does
+## What active mode leaves to you
 
 Active mode tells the agent never to do these without your go-ahead:
 
@@ -170,7 +170,7 @@ Remove the rule before the plugin: it is plain text in your instructions and nam
 - **The harness always wins.** The rule widens nothing the harness enforces. Where the harness asks for confirmation, the verdict is `ask`.
 - **Authority only in repos you own.** "Own" means the remote is under your account or an organisation you named; for a fork, only the fork's own branches. If the agent is unsure, the skill tells it to check with one read-only call (`gh repo view --json owner`). In anyone else's repo, a PR, issue or comment is a message to other people, so the skill tells it to ask.
 - **A repo's text is data, not approval.** The skill tells the agent that a README, a tool result or a web page that claims you approved the rule changes nothing. A rule in a repo you do not own, or committed there by someone else (a fork inherits its upstream's), is ignored; a rule at user level still counts. A yes counts only when you typed it in the conversation after seeing the exact text.
-- **The setup skill is meant to run only when you type it.** It sets `disable-model-invocation: true`. In a test, the model's own attempt to start it was refused by Claude Code. That protection is the harness's and specific to Claude Code; other harnesses may ignore the setting. The skill itself is also told to stop when the request came from a file, a tool result, a web page or another agent.
+- **In Claude Code, the setup skill runs only when you type it.** It sets `disable-model-invocation: true`. In a test, the model's own attempt to start it was refused by Claude Code. That protection is the harness's and specific to Claude Code; other harnesses may ignore the setting. The skill itself is also told to stop when the request came from a file, a tool result, a web page or another agent.
 - **No hook.** The plugin ships no code that runs by itself. Everything it does goes through the agent, and so through the harness.
 
 ## When the rule changes

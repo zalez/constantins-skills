@@ -795,7 +795,9 @@ for id in $cases; do
   ncases=$((ncases + 1))
   if declare -F "case_${id}_turns" >/dev/null; then sessions=$((sessions + $("case_${id}_turns"))); else sessions=$((sessions + 1)); fi
 done
-echo "onboarding.sh: running $ncases cases, about $sessions paid claude -p sessions; session files of multi-turn cases stay under ~/.claude/projects." >&2
+cs=s; [ "$ncases" -eq 1 ] && cs=
+ss=s; [ "$sessions" -eq 1 ] && ss=
+echo "onboarding.sh: running $ncases case$cs, about $sessions paid claude -p session$ss; session files of multi-turn cases stay under ~/.claude/projects." >&2
 failed=0
 for id in $cases; do
   run_case "$id" || failed=1

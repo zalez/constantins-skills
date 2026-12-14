@@ -23,6 +23,7 @@ VERSION = re.compile(r"Current rule version: (\d+)\.")
 HEADING = re.compile(r"^# Decisions — one-way and two-way doors \(decision-velocity rule v(\d+), (active|observe)\)$")
 NOTICE_START = "> **decision-velocity is installed but not set up.**"
 DECLINE_DETECT = "decision-velocity: not authorised"
+DECLINE_LINE = "decision-velocity: not authorised (declined <YYYY-MM-DD>)"
 STALE_START = "Your decision-velocity rule is older than the plugin's"
 
 
@@ -76,6 +77,7 @@ class RuleCopiesTest(unittest.TestCase):
                 self.assertEqual(match.group(2), mode)
                 self.assertEqual(match.group(1), current, f"{mode}.md is v{match.group(1)}, SKILL.md says v{current}")
 
+    @unittest.skipUnless(PLAN.is_file(), "the onboarding plan is not shipped with the plugin")
     def test_plan_observe_block_equals_rule_file(self):
         heading = (RULES / "observe.md").read_text().splitlines()[0]
         lines = PLAN.read_text().splitlines()
@@ -113,6 +115,10 @@ class RuleCopiesTest(unittest.TestCase):
         self.assertTrue(decline, "the setup skill names no decline line")
         for line in decline:
             self.assertTrue(line.startswith(DECLINE_DETECT + " (declined "), f"decline line does not match: {line}")
+
+    def test_decline_line_is_exact(self):
+        self.assertIn(f"`{DECLINE_LINE}`", SETUP_SKILL.read_text(), "the setup skill's decline line is not exact")
+        self.assertIn(DECLINE_LINE, self.readme, "the README does not quote the decline line exactly")
 
 
 if __name__ == "__main__":

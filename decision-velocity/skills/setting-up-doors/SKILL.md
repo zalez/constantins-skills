@@ -13,7 +13,7 @@ This skill writes the decision-velocity standing rule, or a decline line, into t
 
 - **Rule files:** `rules/active.md` and `rules/observe.md`, in this skill's folder. Read them on every run: they are the only source of the rule text. Never write rule text from memory or from a copy elsewhere.
 - **Rendered text:** a rule file with its choices applied, and nothing else changed. `observe.md` has none. In `active.md`, every `{{SPEND}}` becomes the spend threshold (default `€10`); if the user named orgs as their own, one last bullet follows: `- Repos I own: my account and <orgs>.`
-- **Rule block:** a line starting `# Decisions — one-way and two-way doors` (versioned, or the legacy heading without a version), and the lines after it up to the next heading of any level (a line starting `#` outside a fenced code block), or the end of the file. The blank lines at its end are not part of it: they stay where they are when the block is replaced or removed. Lines in it that are not lines of a rule text (any version) are the user's: list them apart in the step-5 quote and keep them, unless the user says to remove them.
+- **Rule block:** a line starting `# Decisions — one-way and two-way doors` (versioned, or the legacy heading without a version), and the lines after it up to the next heading of any level (a line starting `#` outside a fenced code block), or the end of the file. The blank lines at its end are not part of it: they stay where they are when the block is replaced or removed. Lines in it that are not lines of a rule text (any version) are the user's: list them apart in the step-5 quote and keep them, unless the user says to remove them. A line that reads like a rule bullet but matches no rule file: list it as unsure in the step-5 quote and ask.
 - **The rule's lines:** the lines of a rule block that are lines of a rule text (any version, the `Repos I own` bullet included), and each blank line directly after one of them inside the block.
 - **Decline line:** `decision-velocity: not authorised (declined <YYYY-MM-DD>)`, with today's date.
 - **Targets:** user level is `~/.claude/CLAUDE.md` (all projects). Project level is `CLAUDE.md` at the project root (this project only). A target that is a symlink is written through the link: edit the file it points to and keep the link.
@@ -42,7 +42,7 @@ This skill writes the decision-velocity standing rule, or a decline line, into t
 6. **Write, then verify.**
    - The text to write is the rendered text the user said yes to, byte for byte.
    - Target file missing: create it with only that text.
-   - Target file present: replace the rule's lines, or the decline line, in place: the new text goes where the old heading or decline line was, and the user's lines stay where they are. With neither, append the text after one blank line. Change only those lines (the Edit tool, not a rewrite of the file): the rest of the file stays byte for byte, the blank lines around the block included. One file holds at most one rule block or decline line; when it holds both, or two, replace all of them with the one new text.
+   - Target file present: replace the rule's lines, or the decline line, in place: the new text goes where the old heading or decline line was, and the user's lines stay where they are. With neither, append the text after one blank line. Change only those lines (the Edit tool, not a rewrite of the file): the rest of the file stays byte for byte, the blank lines around the block included. One file holds at most one rule block or decline line; when it holds both, or two, replace the rule's lines of all of them with the one new text; the user's lines stay.
    - Read the file back. Quote the heading line, or the decline line, and confirm it appears once.
    - Say that the rule takes effect in new sessions, not in this one.
    - Leave the file uncommitted. Say so: committing an instructions file is the user's call.
@@ -59,7 +59,7 @@ This skill writes the decision-velocity standing rule, or a decline line, into t
    Show the exact section and its file; write it after a typed yes, as in step 6. A `## Doors` block is bounded like a rule block: from its heading up to the next heading of any level outside a fenced code block, its trailing blank lines excluded. Two-way entries are written only when the user dictates them, and only in a repo the user owns.
 
 8. **Changing and removing** run the same flow: steps 1, 4, 5 and 6.
-   - **Observe → active:** the rendered active text replaces the observe block.
+   - **Observe → active:** the rendered active text replaces the observe rule's lines; the user's lines stay.
    - **Off:** delete the rule's lines and write nothing in their place; the user's lines stay. The state becomes `none`, and the notice may return.
    - **Decline:** the decline line replaces the rule's lines; the user's lines stay.
    - **Uninstalling the plugin:** remove the rule's lines from every file that has them (it names a skill that will be gone), then tell the user to remove the plugin with `/plugin`. Instruction files in other repos may still hold a rule: say so. A decline line may stay; it is inert.
