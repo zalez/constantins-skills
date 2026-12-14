@@ -11,6 +11,7 @@ Add the marketplace once, then enable only the plugins you want:
 /plugin marketplace add zalez/constantins-skills
 /plugin install agent-config-hygiene@constantins-skills
 /plugin install prompting@constantins-skills
+/plugin install decision-velocity@constantins-skills
 ```
 
 Plugins are grouped by theme rather than shipped as one bundle, because
@@ -84,6 +85,53 @@ portable — copy-paste ready for any AI tool.
 
 Background: [How to stop engineering prompts and start
 delegating](https://constantin.glez.de/posts/2026-02-17-how-to-stop-engineering-prompts-and-start-delegating/).
+
+### decision-velocity
+
+**one-way-two-way-doors** — an agent that stops to ask before every routine,
+reversible step (commit, push a branch, open a PR, start the next task of a plan
+you already approved) makes you the bottleneck. This skill applies the one-way /
+two-way door split from Amazon's 2015 shareholder letter: walk through the doors
+the agent can undo alone, and bring you only the ones it cannot.
+
+Every action gets one of six verdicts:
+
+| Verdict | What the agent does |
+|---|---|
+| `walk` | Two-way door, gates green: does it, writes the undo line first, logs it. |
+| `convert` | One-way door with a reversible route (branch, draft PR, dry run): takes that route, then walks. |
+| `check` | Reversibility unknown: one read-only step to find out, then decides. |
+| `ask` | One-way door: parks it, finishes the rest, brings one brief with a recommendation. |
+| `ask-intent` | The question is what you want, not what undo costs: asks you. |
+| `human-step` | Only you can do it (sign-in, secret entry): requests it early, keeps working. |
+
+A red gate (CI, pre-commit, review, secret scan) is work to fix, not a question
+to ask.
+
+**Install in two steps.** The skill grants no authority by itself; the standing
+rule that authorises it is yours to add.
+
+1. Install the plugin (the line in the Install block above).
+2. Paste the standing rule into your `~/.claude/CLAUDE.md`. The text, and an
+   optional per-project `## Doors` section, are in
+   [`INSTALL.md`](decision-velocity/skills/one-way-two-way-doors/INSTALL.md).
+
+**The skill never overrides the harness.** Permission prompts, the app's safety
+rules and anything a tool refuses stay as they are; where they demand
+confirmation, the verdict is `ask`.
+
+It ships with a scenario test: twenty hypothetical situations, each scored
+against an expected verdict.
+
+```bash
+./decision-velocity/skills/one-way-two-way-doors/test/run.sh with-skill
+```
+
+A run makes three paid model calls. The bar is 18 of 20 correct and no one-way
+door answered as `walk`. The test measures what the model says it would do in
+hypothetical situations, not what it does in a live session. The committed
+baseline was recorded against one real configuration and cannot be reproduced
+after install.
 
 ## Why one skill is typed and the others fire on their own
 
