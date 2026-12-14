@@ -50,6 +50,7 @@ Small decisions (mine, change them if you disagree):
 - The standing rule was narrowed to repos the user owns and to working branches, and gained "Finish the step" after a sandbox run stopped with the fix uncommitted.
 - `## Doors` may widen the defaults only in the user's own projects; any project may narrow them.
 - Fork PRs to an upstream and anything that triggers a release or publish stay with the user even when the rule is read without the skill; "own" means the user's account or an org they named.
+- The install instructions now live in `decision-velocity/README.md` (onboarding plan): install the plugin, then type `/decision-velocity:setting-up-doors`; the rule is no longer pasted by hand.
 
 ## Review Focus
 

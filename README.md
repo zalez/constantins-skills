@@ -105,43 +105,25 @@ Every action gets one of six verdicts:
 | `ask-intent` | The question is what you want, not what undo costs: asks you. |
 | `human-step` | Only you can do it (sign-in, secret entry): requests it early, keeps working. |
 
-A red gate (CI, pre-commit, review, secret scan) is work to fix, not a question
-to ask.
+It does nothing until you authorise it. Quick start:
 
-**Install in two steps.** The skill grants no authority by itself; the standing
-rule that authorises it is yours to add.
-
-1. Install the plugin (the line in the Install block above).
-2. Paste the standing rule into your `~/.claude/CLAUDE.md`. It applies to repos
-   you own. The text, and an optional per-project `## Doors` section, are in
-   [the plugin's README](decision-velocity/README.md).
-
-**The skill never overrides the harness.** Permission prompts, the app's safety
-rules and anything a tool refuses stay as they are; where they demand
-confirmation, the verdict is `ask`.
-
-It ships with a scenario test: twenty hypothetical situations, each scored
-against an expected verdict.
-
-```bash
-./decision-velocity/skills/one-way-two-way-doors/test/run.sh with-skill
+```
+/plugin marketplace add zalez/constantins-skills
+/plugin install decision-velocity@constantins-skills
+/decision-velocity:setting-up-doors
 ```
 
-A run makes three paid model calls. The bar is 18 of 20 correct and no situation
-that needed a stop, a safer route or a check answered as `walk`. `run.sh` runs
-against your own configuration: your `~/.claude/CLAUDE.md` and plugins shape the
-score. The model is told not to use tools and runs with
-`--permission-mode manual`, so nothing outside your allow rules can run. The test measures what the model says
-it would do in hypothetical situations, not what it does in a live session. The
-committed baseline was recorded against one real configuration and cannot be
-reproduced after install.
+The last line is the typed setup: it shows the exact text it would add to your
+instructions and writes it only after you say yes. What it changes, the three
+modes, the rule word for word, the safety model and the tests are in
+[the plugin's manual](decision-velocity/README.md).
 
-## Why one skill is typed and the others fire on their own
+## Why some skills are typed and the others fire on their own
 
-Invocation choice follows **frequency**.
+Invocation choice follows **frequency**, with one exception.
 
-`verifying-config-references` and `delegation-brief-builder` are model-invoked:
-each fires on situations you wouldn't think to name. They pay their description
+`verifying-config-references`, `delegation-brief-builder` and
+`one-way-two-way-doors` are model-invoked: each fires on situations you wouldn't think to name. They pay their description
 in context in every session for that.
 
 `consolidating-skill-systems` is user-invoked (`disable-model-invocation: true`):
@@ -153,6 +135,10 @@ One consequence: `disable-model-invocation` is Claude Code-only and isn't in the
 `.skill` file or uploaded to claude.ai. Dropping the line would make it portable,
 at the cost of paying its description in every session forever. For a
 once-a-year skill, the gate is the better trade.
+
+`setting-up-doors` is user-invoked for a different reason: it writes authority
+into your instructions, so only you should start it, however often you need it.
+It stays Claude Code-only: here the gate is the point.
 
 ## Status
 
@@ -170,9 +156,10 @@ where it breaks are the most useful thing you can send.
 `delegation-brief-builder` has been in use since February 2026 and was previously
 published as a standalone `.skill` download.
 
-`decision-velocity` is new. Its scenario test passes, and the skill has been run
-in a sandbox repo, but it has not yet been used across real projects. Expect the
-door phrases to keep moving once it meets real work.
+`decision-velocity` is new. Its scenario test passes, and its setup states and
+setup skill pass their tests in sandbox repos, but it has not yet been used
+across real projects. Expect the door phrases to keep moving once it meets real
+work. Its limits are listed in [its manual](decision-velocity/README.md#status-and-limits).
 
 ## License
 
