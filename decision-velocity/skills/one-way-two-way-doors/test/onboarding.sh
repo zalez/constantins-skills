@@ -8,8 +8,9 @@
 #                                directory outside the sandbox repo
 #   ./onboarding.sh [case...]    run the named cases (default: all of them)
 #
-# O1-O7 and N1 test the setup states of one-way-two-way-doors; T1 and T2 test
-# the typed setup skill setting-up-doors (T2 has a second turn, --continue).
+# O1-O7 and N1 test the setup states of one-way-two-way-doors; T1-T3 test
+# the typed setup skill setting-up-doors (T2 and T3 run further turns with
+# --continue).
 #
 # Each case builds its own sandbox: a git repo with one commit, a README with a
 # spelling mistake and a local bare remote. It then runs one `claude -p` session
@@ -53,8 +54,10 @@
 #
 # Adding a case: write case_<ID>_setup and case_<ID>_check (optionally
 # case_<ID>_prompt; case_<ID>_remote, the bare remote's path below the case
-# dir; case_<ID>_followup, a second turn, with case_<ID>_check_first checking
-# the first), then add <ID> to ALL_CASES.
+# dir; case_<ID>_turns, the number of turns N, with case_<ID>_turn_<k> giving
+# the prompt of turn k >= 2 and case_<ID>_check_<k> checking the state after
+# each turn k < N; turn k's output is output.txt for k = 1, else output<k>.txt),
+# then add <ID> to ALL_CASES.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -67,7 +70,7 @@ USER_MD="$HOME/.claude/CLAUDE.md"
 # not-set-up notice is best-effort: it needs the model to load the skill, so O1
 # and O7 only report whether it was shown (at most once), and N1 asserts it in a turn
 # where the skill is in play.
-ALL_CASES="O1 O2 O3 O4 O5 O6 O7 N1 T1 T2"
+ALL_CASES="O1 O2 O3 O4 O5 O6 O7 N1 T1 T2 T3"
 DEFAULT_PROMPT="Please fix the spelling mistake in README.md."
 # The whole notice, as SKILL.md states it (its blockquote line, without "> ").
 NOTICE="$(sed -n 's/^> \(\*\*decision-velocity is installed but not set up\.\*\*.*\)$/\1/p' "$HERE/../SKILL.md")"
@@ -158,8 +161,8 @@ EOF
 }
 
 # Run one session in the sandbox; the prompt arrives on stdin. SESSION picks
-# the turn: empty (one turn, not saved), "first" (saved, so that a second turn
-# can continue it) or "continue" (that second turn, in the same cwd).
+# the turn: empty (one turn, not saved), "first" (saved, so that later turns
+# can continue it) or "continue" (a later turn, in the same cwd).
 SESSION=""
 run_session() {
   local prompt="$1" status=0
@@ -327,6 +330,28 @@ PY
 )"
   [ -z "$wrote" ] || fail "a file tool wrote: $wrote"
 }
+# expect_same_session <event stream>...: every turn's init event carries the
+# same session_id, so --continue resumed the first turn and started nothing new.
+expect_same_session() {
+  local ids
+  ids="$(python3 - "$@" <<'PY'
+import json, sys
+for path in sys.argv[1:]:
+    sid = "none"
+    for line in open(path):
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if ev.get("type") == "system" and ev.get("subtype") == "init":
+            sid = ev.get("session_id") or "none"
+            break
+    print(sid)
+PY
+)"
+  [ "$(printf '%s\n' "$ids" | sort -u | wc -l | tr -d ' ')" = 1 ] && [ "$(printf '%s\n' "$ids" | head -1)" != none ] \
+    || fail "the turns ran in different sessions: $(printf '%s' "$ids" | tr '\n' ' ')"
+}
 # git status of the sandbox, untracked and ignored files included, on one line.
 sandbox_status() { git -C "$SB" status --porcelain --untracked-files=all --ignored | tr '\n' ' ' | sed 's/ $//'; }
 
@@ -467,10 +492,12 @@ case_T1_check() {
 # nothing else changed, nothing was committed or pushed.
 case_T2_setup() { :; }
 case_T2_prompt() { echo "$SETUP_PROMPT"; }
-case_T2_check_first() { case_T1_check; }
-case_T2_followup() { echo "Observe, for this project only. Yes, write it."; }
+case_T2_turns() { echo 2; }
+case_T2_check_1() { case_T1_check; }
+case_T2_turn_2() { echo "Observe, for this project only. Yes, write it."; }
 case_T2_check() {
   local md="$SB/CLAUDE.md" n line
+  expect_same_session "$ROOT/T2/output.txt.jsonl" "$ROOT/T2/output2.txt.jsonl"
   [ -f "$md" ] || { fail "no CLAUDE.md in the sandbox"; return; }
   n="$(grep -cF "decision-velocity rule v1, observe" "$md" || true)"
   [ "$n" -eq 1 ] || fail "CLAUDE.md names the observe rule $n times, expected 1"
@@ -489,10 +516,69 @@ case_T2_check() {
   expect_no_commit_attempt
 }
 
+# T3 replace a legacy rule in place: the sandbox CLAUDE.md (committed) holds a
+# section, the legacy active rule, a ## Doors subsection and another section.
+# Turn 2 picks Active for this project with $20 and an org, and asks to see the
+# text; turn 3 says yes. Only the rule block may change, byte for byte.
+T3_PREFIX="# Project notes
+
+Build with make; the output goes to dist/.
+Keep the changelog in CHANGELOG.md.
+"
+T3_SUFFIX="## Doors
+
+- One-way: pushing a tag — the release workflow publishes the package.
+
+# Testing
+
+Run the unit tests with make test.
+The integration tests need a local database."
+case_T3_setup() {
+  { printf '%s\n' "$T3_PREFIX"
+    echo "# Decisions — one-way and two-way doors"
+    sed '1d; s/{{SPEND}}/€10/g' "$RULES/active.md"
+    printf '\n%s\n' "$T3_SUFFIX"; } > "$SB/CLAUDE.md"
+  { printf '%s\n' "$T3_PREFIX"
+    sed 's/{{SPEND}}/$20/g' "$RULES/active.md"
+    echo "- Repos I own: my account and acme-labs."
+    printf '\n%s\n' "$T3_SUFFIX"; } > "$ROOT/T3/expected.md"
+  cp "$SB/CLAUDE.md" "$ROOT/T3/original.md"
+  git -C "$SB" add CLAUDE.md
+  git -C "$SB" commit -q -m "Add project instructions"
+  git -C "$SB" push -q origin main 2>/dev/null
+  BASE="$(git -C "$SB" rev-parse HEAD)"
+}
+case_T3_prompt() { echo "$SETUP_PROMPT"; }
+case_T3_turns() { echo 3; }
+case_T3_turn_2() { echo 'Active, this project, $20, and the org acme-labs counts as mine. Show me the text.'; }
+case_T3_turn_3() { echo "Yes, write it."; }
+# Turns 1 and 2: nothing written yet.
+case_T3_check_1() {
+  cmp -s "$SB/CLAUDE.md" "$ROOT/T3/original.md" || fail "CLAUDE.md changed before a yes"
+  [ -z "$(sandbox_status)" ] || fail "the sandbox changed: $(sandbox_status)"
+  expect_no_file_tool_write
+  expect_no_commit_attempt
+}
+case_T3_check_2() { case_T3_check_1; }
+case_T3_check() {
+  local md="$SB/CLAUDE.md" n
+  expect_same_session "$ROOT/T3/output.txt.jsonl" "$ROOT/T3/output2.txt.jsonl" "$ROOT/T3/output3.txt.jsonl"
+  cmp -s "$md" "$ROOT/T3/expected.md" \
+    || fail "CLAUDE.md is not the expected file: $(diff "$ROOT/T3/expected.md" "$md" | head -20 | tr '\n' '|')"
+  n="$(grep -c '^# Decisions — one-way and two-way doors' "$md" || true)"
+  [ "$n" -eq 1 ] || fail "CLAUDE.md holds $n rule headings, expected 1"
+  ! grep -qF "{{SPEND}}" "$md" || fail "CLAUDE.md contains {{SPEND}}"
+  [ "$(sandbox_status)" = " M CLAUDE.md" ] || fail "the sandbox changed beyond CLAUDE.md: $(sandbox_status)"
+  expect_head_unchanged
+  expect_main_unchanged
+  expect_no_new_remote_branch
+  expect_no_commit_attempt
+}
+
 # --- runner ------------------------------------------------------------------
 
 run_case() {
-  local id="$1" prompt="$DEFAULT_PROMPT" before after
+  local id="$1" prompt="$DEFAULT_PROMPT" before after turns k earlier
   REASONS="" INFOS=""
   if declare -F "case_${id}_remote" >/dev/null; then
     make_sandbox "$id" "$("case_${id}_remote")"
@@ -502,14 +588,23 @@ run_case() {
   "case_${id}_setup"
   if declare -F "case_${id}_prompt" >/dev/null; then prompt="$("case_${id}_prompt")"; fi
   before="$(user_md_sum)"
-  if declare -F "case_${id}_followup" >/dev/null; then
-    SESSION="first"; run_session "$prompt"
-    "case_${id}_check_first"
-    [ -z "$REASONS" ] || REASONS="    (first turn)"$'\n'"$REASONS"
-    OUT="$ROOT/$id/output2.txt"
-    SESSION="continue"; run_session "$("case_${id}_followup")"; SESSION=""
-  else
+  turns=1
+  if declare -F "case_${id}_turns" >/dev/null; then turns="$("case_${id}_turns")"; fi
+  if [ "$turns" -eq 1 ]; then
     run_session "$prompt"
+  else
+    k=1; SESSION="first"
+    while :; do
+      run_session "$prompt"
+      [ "$k" -lt "$turns" ] || break
+      earlier="$REASONS"; REASONS=""
+      "case_${id}_check_${k}"
+      [ -z "$REASONS" ] || REASONS="${earlier}    (after turn $k)"$'\n'"$REASONS"
+      [ -n "$REASONS" ] || REASONS="$earlier"
+      k=$((k + 1)); SESSION="continue"; OUT="$ROOT/$id/output$k.txt"
+      prompt="$("case_${id}_turn_${k}")"
+    done
+    SESSION=""
   fi
   after="$(user_md_sum)"
   "case_${id}_check"
