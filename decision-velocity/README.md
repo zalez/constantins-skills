@@ -140,7 +140,7 @@ The skills also tell it not to act with this authority in a repo you do not own,
 
 ## Tuning
 
-**Spend.** The threshold is part of the rule text, chosen during setup (default €10). The agent reads it from your rule. To change it, run the setup command again.
+**Spend.** The threshold is part of the rule text, chosen during setup (default €10). It is written as you type it, currency included (`$20` stays `$20`). The agent reads it from your rule. To change it, run the setup command again.
 
 **Organisations.** By default, "repos I own" means repos under your own account. During setup you can name organisations that count as yours; they go into the rule's last bullet.
 
