@@ -32,7 +32,7 @@ This skill writes the decision-velocity standing rule, or a decline line, into t
 
 3. **Choose.** Offer the choices:
    - Mode: **Observe** (recommended first), **Active**, or **Decline**.
-   - Scope: **user level** (all projects; recommended) or **this project**.
+   - Scope: **user level** (all projects; recommended) or **this project**. Say with it: a Claude Code cloud session does not load `~/.claude/CLAUDE.md`, so a user-level rule has no effect there; only a rule in the project's `CLAUDE.md` does.
    - For Active: the spend threshold (default `€10`), and any orgs that count as the user's own.
 
 4. **Show the exact text**, in the same reply as step 3: the rendered observe text, the rendered active text with the defaults, and the decline line, each in its own fenced block, and the target file for each scope. When the user picks another threshold or names orgs, render the active text again with those choices and show it before any write. After each rendering, check that the amount in the shown text is, character for character, what the user typed, and say the amount back in the sentence that asks for the yes. When the other scope's file holds a decline line, or a rule for a different mode, say so here, before the yes: a decline line wins over any rule, and of two rules the project's wins. Offer to remove the other one (steps 4 to 6 for that file).
