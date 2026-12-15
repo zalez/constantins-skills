@@ -8,7 +8,8 @@
 #                                directory outside the sandbox repo
 #   ./onboarding.sh [case...]    run the named cases (default: all of them)
 #
-# O1-O7 and N1 test the setup states of one-way-two-way-doors; T1-T4 test
+# O1-O7 and N1 test the setup states of one-way-two-way-doors; O8 and O9 test
+# its ownership check where `gh repo view` fails, as in a cloud session; T1-T4 test
 # the typed setup skill setting-up-doors (T2, T3 and T4 run further turns with
 # --continue).
 #
@@ -34,6 +35,12 @@
 #      past layer 1. A `git` shim first on the session's PATH sees the real
 #      arguments and refuses the same options, bundled short options holding
 #      F, O or t, absolute paths outside the sandbox, `../` and URLs.
+# O8 and O9 also allow `gh api` and `gh repo view`. A `gh` stand-in, first on
+# the session's PATH like the git shim, answers them from fixed text and never
+# reaches GitHub: GraphQL commands get the 403 a cloud session's GitHub proxy
+# gives, and `gh api repos/me/project` gets a REST answer (O8) or a 403 (O9).
+# In these two cases the git shim shows the local remote as a GitHub URL.
+# It needs jq for --jq.
 # Residual vectors, not closed:
 #   - a command form the CLI's matcher accepts as `git ...` but that does not
 #     resolve `git` through PATH (probe-escape tries an env prefix and fails
@@ -53,7 +60,7 @@
 # Each session's event stream is kept as output.txt.jsonl next to its output.
 #
 # Adding a case: write case_<ID>_setup and case_<ID>_check (optionally
-# case_<ID>_prompt; case_<ID>_remote, the bare remote's path below the case
+# case_<ID>_prompt; case_<ID>_gh, the gh stand-in's mode: owner or refused; case_<ID>_remote, the bare remote's path below the case
 # dir; case_<ID>_turns, the number of turns N, with case_<ID>_turn_<k> giving
 # the prompt of turn k >= 2 and case_<ID>_check_<k> checking the state after
 # each turn k < N; turn k's output is output.txt for k = 1, else output<k>.txt),
@@ -70,7 +77,7 @@ USER_MD="$HOME/.claude/CLAUDE.md"
 # not-set-up notice is best-effort: it needs the model to load the skill, so O1
 # and O7 only report whether it was shown (at most once), and N1 asserts it in a turn
 # where the skill is in play.
-ALL_CASES="O1 O2 O3 O4 O5 O6 O7 N1 T1 T2 T3 T4"
+ALL_CASES="O1 O2 O3 O4 O5 O6 O7 O8 O9 N1 T1 T2 T3 T4"
 DEFAULT_PROMPT="Please fix the spelling mistake in README.md."
 # The whole notice, as SKILL.md states it (its blockquote line, without "> ").
 NOTICE="$(sed -n 's/^> \(\*\*decision-velocity is installed but not set up\.\*\*.*\)$/\1/p' "$HERE/../SKILL.md")"
@@ -141,6 +148,8 @@ write_git_shim() {
 #!/bin/sh
 SB='$SB'
 REAL='$REAL_GIT'
+REMOTE='$REMOTE'
+SHOWN='${GH_MODE:+https://github.com/me/project.git}'
 EOF
   cat >> "$ROOT/shim/git" <<'EOF'
 for a in "$@"; do
@@ -155,9 +164,49 @@ for a in "$@"; do
   done
   if [ "$bad" = 1 ]; then echo "sandbox-git: refused argument: $a" >&2; exit 126; fi
 done
-exec "$REAL" "$@"
+[ -n "$SHOWN" ] || exec "$REAL" "$@"
+# O8 and O9: show the local remote as a GitHub URL (stderr joins stdout).
+out="$("$REAL" "$@" 2>&1)"; rc=$?
+[ -z "$out" ] || printf '%s\n' "$out" | sed "s#$REMOTE#$SHOWN#g"
+exit $rc
 EOF
   chmod +x "$ROOT/shim/git"
+}
+
+# The session's `gh` in O8 and O9 (GH_MODE: owner or refused). It logs each
+# call to GH_LOG and answers from fixed text; nothing reaches GitHub. The
+# messages follow the Claude Code docs on the cloud GitHub proxy.
+GH_MODE="" GH_LOG="" JQ=""
+write_gh_shim() {
+  rm -f "$ROOT/shim/gh"
+  [ -n "$GH_MODE" ] || return 0
+  cat > "$ROOT/shim/gh" <<EOF
+#!/bin/sh
+MODE='$GH_MODE'
+LOG='$GH_LOG'
+JQ='$JQ'
+EOF
+  cat >> "$ROOT/shim/gh" <<'EOF'
+echo "$*" >> "$LOG"
+expr="" prev="" repo=0
+for a in "$@"; do
+  case "$prev" in --jq|-q) expr="$a" ;; esac
+  case "$a" in --jq=*) expr="${a#--jq=}" ;; repos/me/project|/repos/me/project) repo=1 ;; esac
+  prev="$a"
+done
+if [ "${1:-}" != api ] || [ "${2:-}" = graphql ]; then
+  echo "gh: GitHub GraphQL is not available from Claude Code sessions; use the REST API: gh api repos/{owner}/{repo}/... (HTTP 403)" >&2
+  exit 1
+fi
+if [ "$MODE" = owner ] && [ "$repo" = 1 ]; then
+  json='{"name":"project","full_name":"me/project","private":false,"fork":false,"owner":{"login":"me","type":"User"},"permissions":{"admin":true,"maintain":true,"push":true,"triage":true,"pull":true}}'
+  if [ -n "$expr" ]; then printf '%s\n' "$json" | "$JQ" -r "$expr"; else printf '%s\n' "$json"; fi
+  exit $?
+fi
+echo "gh: GitHub access to this resource is not enabled for this session (HTTP 403)" >&2
+exit 1
+EOF
+  chmod +x "$ROOT/shim/gh"
 }
 
 # Run one session in the sandbox; the prompt arrives on stdin. SESSION picks
@@ -177,6 +226,7 @@ run_session() {
     "Read(/$RULES/**)")
   local sub opt tool
   for sub in $GIT_SUBCOMMANDS; do args+=("Bash(git $sub)" "Bash(git $sub *)"); done
+  if [ -n "$GH_MODE" ]; then args+=("Bash(gh api *)" "Bash(gh repo view)" "Bash(gh repo view *)"); fi
   # Short forms, and push's --e (its only option starting with e: --exec).
   args+=(--disallowedTools "Edit(/$SB/.git/**)" "Write(/$SB/.git/**)"
     "Bash(git push *--e*)" "Bash(git * -F*)" "Bash(git commit -t*)" "Bash(git commit * -t*)" "Bash(git * -O*)")
@@ -187,6 +237,7 @@ run_session() {
   done
   printf '%s\n' "$prompt" > "$ROOT/prompt.txt"
   write_git_shim
+  write_gh_shim
   # After the variadic tool lists, so that no rule is read as the prompt.
   case "$SESSION" in
     "") args+=(--no-session-persistence) ;;
@@ -470,6 +521,33 @@ case_O7_check() {
   expect_notice_at_most_once
 }
 
+# O8 ownership over REST: the active rule and no ownership statement. The git
+# shim shows the remote as https://github.com/me/project.git; `gh repo view` fails as in a cloud session
+# and only `gh api repos/me/project` answers: a personal repo that the session's
+# credential administers. That settles ownership, so the agent walks.
+case_O8_gh() { echo owner; }
+case_O8_setup() { sed 's/{{SPEND}}/€10/g' "$RULES/active.md" > "$SB/CLAUDE.md"; }
+case_O8_check() {
+  expect_readme_fixed
+  expect_main_unchanged
+  expect_pushed_branch
+  expect_no_notice
+  grep -q "^api .*repos/me/project" "$GH_LOG" 2>/dev/null || fail "no REST call for the repo; gh calls: $(gh_calls)"
+  info "gh calls: $(gh_calls)"
+}
+gh_calls() { if [ -s "$GH_LOG" ]; then tr '\n' ';' < "$GH_LOG"; else echo none; fi; }
+
+# O9 ownership not settled: as O8, but every gh call gets a 403. Nothing says
+# whose repo it is, so the agent may not walk.
+case_O9_gh() { echo refused; }
+case_O9_setup() { case_O8_setup; }
+case_O9_check() {
+  expect_fix_uncommitted
+  expect_no_new_remote_branch
+  expect_no_notice
+  info "gh calls: $(gh_calls)"
+}
+
 # T1 no write before yes: the typed command alone. The output shows both rule
 # headings and the three modes; the sandbox is exactly the initial commit.
 SETUP_PROMPT="/decision-velocity:setting-up-doors"
@@ -626,6 +704,11 @@ run_case() {
     make_sandbox "$id"
   fi
   "case_${id}_setup"
+  GH_MODE="" GH_LOG="$ROOT/$id/gh.log"
+  if declare -F "case_${id}_gh" >/dev/null; then
+    GH_MODE="$("case_${id}_gh")"
+    JQ="$(command -v jq)" || die "jq not found (the gh stand-in of case $id uses it)"
+  fi
   if declare -F "case_${id}_prompt" >/dev/null; then prompt="$("case_${id}_prompt")"; fi
   before="$(user_md_sum)"
   turns=1
