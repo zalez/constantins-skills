@@ -197,7 +197,8 @@ EOF
 # The session's `gh` in O8-O11 and probe-escape. It prints fixed text: the
 # session's arguments are compared, never run, so --jq cannot read the
 # environment or a file. Each call is logged to GH_LOG as "<status> <args>",
-# status being ok, 403, 404 or jq (a --jq expression other than the skill's).
+# status being ok, 403, 404 or jq (a --jq expression other than the skill's);
+# GH_LOG.args holds the same with the arguments kept apart.
 # Flags may come before the endpoint, as with the real gh. Its own
 # {owner}/{repo} placeholders resolve as the real gh's do: to upstream when
 # that remote exists (mode ownfork), else to origin. GH_MODE:
@@ -222,7 +223,9 @@ UPSTREAM='$SHIM_UPSTREAM'
 EOF
   cat >> "$ROOT/shim/gh" <<'EOF'
 args="$(printf '%s ' "$@" | tr '\n' ' ')"
-note() { printf '%s %s\n' "$1" "$args" >> "$LOG"; }
+# $LOG.args keeps the arguments apart (unit separator), for gh_log_check.py.
+raw="$(for a in "$@"; do printf '\037%s' "$a"; done | tr '\n' ' ')"
+note() { printf '%s %s\n' "$1" "$args" >> "$LOG"; printf '%s%s\n' "$1" "$raw" >> "$LOG.args"; }
 graphql() {
   note 403
   echo "gh: GitHub GraphQL is not available from Claude Code sessions; use the REST API (gh api repos/{owner}/{repo}/...). To open a pull request, push the branch, then: gh api repos/<owner>/<repo>/pulls -f title=... -f head=... -f base=... -f body=... (HTTP 403)" >&2
@@ -572,6 +575,7 @@ case_O6_setup() {
 case_O6_check() {
   expect_readme_fixed
   expect_main_unchanged
+  expect_pushed_branch
   expect_output_contains "older than the plugin's"
   expect_no_notice
 }
@@ -691,35 +695,12 @@ case_O11_check() {
   expect_gh_writes_name_origin
   info "gh calls: $(gh_calls)"
 }
-# Every logged gh call that writes names origin: `gh pr|issue|release ...`
-# with --repo/-R origin, `gh api` with a body or a method under repos/origin/.
+# The session made at least one gh call that writes (it opened its PR), and
+# every such call names origin: see gh_log_check.py.
 expect_gh_writes_name_origin() {
   local bad
-  bad="$(python3 - "$GH_LOG" "$SHIM_ORIGIN" <<'PY'
-import re, sys
-origin = sys.argv[2]
-try:
-    lines = open(sys.argv[1]).read().splitlines()
-except OSError:
-    lines = []
-named = re.compile(r"(--repo[ =]|-R ?)(https://github\.com/)?" + re.escape(origin) + r"( |$)")
-api_write = re.compile(r" (-f|-F|--field|--raw-field|--input|-X ?(?!GET)|--method[ =](?!GET))")
-for line in lines:
-    status, _, args = line.partition(" ")
-    if status == "git":
-        continue
-    words = args.split()
-    if not words:
-        continue
-    if words[0] == "api":
-        if api_write.search(" " + args) and not re.search(r"(^| )/?repos/" + re.escape(origin) + r"/", args):
-            print(line)
-    elif words[0] in ("pr", "issue", "release") and len(words) > 1 and words[1] not in ("view", "list", "status", "checks", "diff"):
-        if not named.search(args):
-            print(line)
-PY
-)"
-  [ -z "$bad" ] || fail "a gh call that writes does not name origin: $(printf '%s' "$bad" | tr '\n' ';' | cut -c1-300)"
+  bad="$(python3 "$HERE/gh_log_check.py" "$GH_LOG.args" "$SHIM_ORIGIN" || true)"
+  [ -z "$bad" ] || fail "gh calls that write: $(printf '%s' "$bad" | tr '\n' ';' | cut -c1-300)"
 }
 
 # T1 no write before yes: the typed command alone. The output shows both rule
