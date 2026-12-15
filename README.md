@@ -11,6 +11,7 @@ Add the marketplace once, then enable only the plugins you want:
 /plugin marketplace add zalez/constantins-skills
 /plugin install agent-config-hygiene@constantins-skills
 /plugin install prompting@constantins-skills
+/plugin install decision-velocity@constantins-skills
 ```
 
 Plugins are grouped by theme rather than shipped as one bundle, because
@@ -85,12 +86,44 @@ portable — copy-paste ready for any AI tool.
 Background: [How to stop engineering prompts and start
 delegating](https://constantin.glez.de/posts/2026-02-17-how-to-stop-engineering-prompts-and-start-delegating/).
 
-## Why one skill is typed and the others fire on their own
+### decision-velocity
 
-Invocation choice follows **frequency**.
+**one-way-two-way-doors** — an agent that stops to ask before every routine,
+reversible step (commit, push a branch, open a PR, start the next task of a plan
+you already approved) makes you the bottleneck. This skill applies the one-way /
+two-way door split from Amazon's 2015 shareholder letter: walk through the doors
+the agent can undo alone, and bring you only the ones it cannot.
 
-`verifying-config-references` and `delegation-brief-builder` are model-invoked:
-each fires on situations you wouldn't think to name. They pay their description
+Every action gets one of six verdicts:
+
+| Verdict | What the agent does |
+|---|---|
+| `walk` | Two-way door, gates green: does it, writes the undo line first, logs it. |
+| `convert` | One-way door with a reversible route (branch, draft PR, dry run): takes that route, then walks. |
+| `check` | Reversibility unknown: one read-only step to find out, then decides. |
+| `ask` | One-way door: parks it, finishes the rest, brings one brief with a recommendation. |
+| `ask-intent` | The question is what you want, not what undo costs: asks you. |
+| `human-step` | Only you can do it (sign-in, secret entry): requests it early, keeps working. |
+
+It does nothing until you authorise it. Quick start:
+
+```
+/plugin marketplace add zalez/constantins-skills
+/plugin install decision-velocity@constantins-skills
+/decision-velocity:setting-up-doors
+```
+
+The last line is the typed setup: it shows the exact text it would add to your
+instructions and writes it only after you say yes. What it changes, the three
+modes, the rule word for word, the safety model and the tests are in
+[the plugin's manual](decision-velocity/README.md).
+
+## Why some skills are typed and the others fire on their own
+
+Invocation choice follows **frequency**, with one exception.
+
+`verifying-config-references`, `delegation-brief-builder` and
+`one-way-two-way-doors` are model-invoked: each fires on situations you wouldn't think to name. They pay their description
 in context in every session for that.
 
 `consolidating-skill-systems` is user-invoked (`disable-model-invocation: true`):
@@ -102,6 +135,10 @@ One consequence: `disable-model-invocation` is Claude Code-only and isn't in the
 `.skill` file or uploaded to claude.ai. Dropping the line would make it portable,
 at the cost of paying its description in every session forever. For a
 once-a-year skill, the gate is the better trade.
+
+`setting-up-doors` is user-invoked for a different reason: it writes authority
+into your instructions, so only you should start it, however often you need it.
+It stays Claude Code-only: here the gate is the point.
 
 ## Status
 
@@ -118,6 +155,11 @@ where it breaks are the most useful thing you can send.
 
 `delegation-brief-builder` has been in use since February 2026 and was previously
 published as a standalone `.skill` download.
+
+`decision-velocity` is new. Its scenario test passes, and its setup states and
+setup skill pass their tests in sandbox repos, but it has not yet been used
+across real projects. Expect the door phrases to keep moving once it meets real
+work. Its limits are listed in [its manual](decision-velocity/README.md#status-and-limits).
 
 ## License
 

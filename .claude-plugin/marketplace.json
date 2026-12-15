@@ -19,6 +19,13 @@
       "version": "0.1.0",
       "source": "./prompting",
       "author": { "name": "Constantin Gonzalez", "email": "constantin@glez.de" }
+    },
+    {
+      "name": "decision-velocity",
+      "description": "Move fast on reversible decisions, stop for the ones that are not",
+      "version": "0.1.0",
+      "source": "./decision-velocity",
+      "author": { "name": "Constantin Gonzalez", "email": "constantin@glez.de" }
     }
   ],
   "version": "0.1.0"
