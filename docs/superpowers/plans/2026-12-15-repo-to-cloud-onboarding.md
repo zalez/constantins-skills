@@ -16,13 +16,14 @@
 - **Transcripts are read by the script, never by the model.** The script prints names, counts and dates only. A skill name is printed only if it matches `^[a-z0-9][a-z0-9:_.-]{0,63}$`. The skill's text forbids opening a transcript file.
 - **The script makes no network call and writes no file.** Python 3 standard library only, so it runs unchanged on BSD and GNU userland.
 - **Evidence order for the mix**, strongest first: used in this repo (transcripts) · named in the repo's instruction files · implied by the repo's stack and history · installed on the laptop but unused here · found on the web. The proposal states the evidence for each row.
-- **Cloud facts** (from the Claude Code docs, fetched 2026-12-15 through a summarising fetch; Task 3 re-checks each against the page before the skill relies on it):
+- **Cloud facts** (from the Claude Code docs, fetched 2026-12-15 through a summarising fetch; Task 3 re-checks each against the page before the skill relies on it. Those marked *observed* were seen in a real cloud session on this repo on 2026-12-15):
   - A cloud session reads the repo's `CLAUDE.md`, `.claude/settings.json` and `.claude/skills/`; it reads nothing under the user's `~/.claude`.
   - It does not add marketplaces a repo lists under `extraKnownMarketplaces`. Plugins reach it through the user's claude.ai account, or through `claude plugin marketplace add` and `claude plugin install <plugin>@<marketplace> --scope project` in the cloud environment's setup script.
-  - `CLAUDE_CODE_REMOTE` is `true` in cloud sessions and unset locally. `CLAUDE_ENV_FILE` is available to `SessionStart` hooks.
+  - `CLAUDE_CODE_REMOTE` is `true` in cloud sessions (*observed*) and unset locally. `CLAUDE_ENV_FILE` is available to `SessionStart` hooks.
   - A session with several repos runs no repo hooks.
   - On the laptop a personal skill wins over a project skill of the same name. Plugin skills are namespaced, so a copied plugin skill loads beside the plugin's own.
-  - `gh` subcommands that use GraphQL (`gh pr`, `gh issue`, `gh repo view`) fail in the cloud; `gh api repos/…` works. The push proxy refuses branch deletions and anything that is not a branch.
+  - `gh` subcommands that use GraphQL (`gh pr`, `gh issue`, `gh repo view`) fail in the cloud with HTTP 403 (*observed* for `gh repo view` and `gh pr list`); `gh api repos/<owner>/<repo>/…` works for the session's own repo with the user's permissions, and `gh api user` answers (*observed*). A pull request is opened there by pushing the branch and calling `gh api repos/<owner>/<repo>/pulls` (*observed* in the 403 text). A repo not attached to the session gets HTTP 403 on REST too (*observed*). The push proxy refuses branch deletions and anything that is not a branch.
+  - *Observed:* `origin` is a plain `https://github.com/<owner>/<repo>` URL, the clone is not shallow, and the session starts on its own `claude/…` branch, not on the default branch.
 - **Delivery routes**, exactly three:
   - `copy` — the skill's folder goes into `.claude/skills/<name>/` with a row in the notice. The default, and the route for taking a set's skills without its hooks.
   - `account` — the user adds the whole plugin to their claude.ai account. For a plugin wanted everywhere and whole. A step only the user can do.
@@ -264,5 +265,5 @@ Run the wizard in repo A's checkout up to the proposal, then the re-run phase, a
 
 ## Follow-ups (not in this plan)
 
-- `one-way-two-way-doors` checks who owns a repo with `gh repo view --json owner`, which uses GraphQL and fails in a cloud session. It needs a REST form (`gh api repos/{owner}/{repo}`) or the remote URL as a fallback.
+- Done since this plan was written: the door skill's ownership check now uses a REST call that works in cloud sessions (issue 3, merged). Open from that work: issues 5, 6 and 7.
 - The copied skills in repo A predate the notice table; its notice gets the table when the wizard is next run there for real.
