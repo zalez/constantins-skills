@@ -12,6 +12,7 @@ Add the marketplace once, then enable only the plugins you want:
 /plugin install agent-config-hygiene@constantins-skills
 /plugin install prompting@constantins-skills
 /plugin install decision-velocity@constantins-skills
+/plugin install coding-workflow@constantins-skills
 ```
 
 Plugins are grouped by theme rather than shipped as one bundle, because
@@ -137,13 +138,36 @@ The last line is the typed setup: it shows the exact text it would add to your
 instructions and writes it only after you say yes. What it changes, the modes
 and the safety model are in [the plugin's manual](decision-velocity/README.md).
 
+### coding-workflow
+
+Two skills for work that takes more than one step. The first writes the plan, the
+second carries it out.
+
+**writing-plans** — a plan records the decisions an implementer cannot make alone:
+which files, which names and signatures, which exact values, which test proves each
+task, and how risky each task is. It leaves out the code itself. A plan longer than
+the code it describes gets that code written twice.
+
+**subagent-driven-development** — runs such a plan. A fresh subagent implements each
+task, and the review depends on the task's risk: none for a docs change, the most
+capable model for money, data or security. One independent reviewer then reads the
+whole change. Claude decides open questions itself and lists those decisions at the
+end, each with what it costs if it was wrong. A progress file lets it continue after
+a compaction.
+
+Both are shortened versions of the skills of the same name in
+[superpowers](https://github.com/obra/superpowers) by Jesse Vincent and its fork
+[superpowers-extended-cc](https://github.com/pcvelz/superpowers). If you have
+superpowers installed, the two sets claim the same jobs: turn one of them off.
+
 ## Why some skills are typed and the others fire on their own
 
 Invocation choice follows **frequency**, with one exception.
 
-`verifying-config-references`, `delegation-brief-builder` and
-`one-way-two-way-doors` are model-invoked: each fires on situations you wouldn't think to name. They pay their description
-in context in every session for that.
+`verifying-config-references`, `delegation-brief-builder`, `one-way-two-way-doors`,
+`writing-plans` and `subagent-driven-development` are model-invoked: each fires on
+situations you wouldn't think to name. They pay their description in context in every
+session for that.
 
 `consolidating-skill-systems` is user-invoked (`disable-model-invocation: true`):
 a once-a-year exercise you arrive at deliberately. It costs **zero** context and
@@ -185,6 +209,11 @@ published as a standalone `.skill` download.
 `decision-velocity` is new. Its scenario test passes, but it has not yet been used
 across many projects. Expect the wording to keep moving once it meets real work.
 
+`coding-workflow` has been in use since October 2026 in more than a dozen of its
+author's projects, but by nobody else yet. It names the models `opus` and `sonnet`
+for its subagents.
+
 ## License
 
-[BSD 3-Clause](LICENSE).
+[BSD 3-Clause](LICENSE), except `coding-workflow`: its two skills are under the MIT
+license, with the original author's notice in each skill's `LICENSE` file.

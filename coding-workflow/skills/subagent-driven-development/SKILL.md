@@ -158,4 +158,4 @@ Report to the user:
 - deferred minors left unfixed;
 - any lesson about your own process.
 
-Then delete the workspace (`rm -rf <workspace>`). Ask before pushing, merging or opening a PR.
+Then delete the workspace (`rm -rf <workspace>`). Ask before pushing, merging or opening a PR, unless the user's standing instructions allow it.
