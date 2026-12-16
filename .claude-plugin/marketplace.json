@@ -8,8 +8,8 @@
   "plugins": [
     {
       "name": "agent-config-hygiene",
-      "description": "Keep agent configuration honest: route competing skill systems, and find config that stopped being true",
-      "version": "0.1.0",
+      "description": "Keep agent configuration honest: route competing skill systems, find config that stopped being true, and bring a repo's setup to the cloud",
+      "version": "0.2.0",
       "source": "./agent-config-hygiene",
       "author": { "name": "Constantin Gonzalez", "email": "constantin@glez.de" }
     },
