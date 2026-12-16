@@ -61,8 +61,14 @@ class SkillUsage(unittest.TestCase):
         self.assertEqual((result["transcripts_here"], result["transcripts"]), (2, 3))
         self.assertEqual((result["oldest"], result["newest"]), ("2026-11-02", "2026-12-01"))
 
+    def test_run_from_a_worktree_counts_the_project(self):
+        self.transcript(self.key, "a.jsonl", typed("grilling"))
+        self.repo = os.path.join(self.repo, ".claude", "worktrees", "x")
+        self.assertEqual(self.run_script()["skills"]["grilling"]["here"], 1)
+
     def test_prints_no_transcript_text(self):
-        self.transcript(self.key, "a.jsonl", call(CANARY, "t1"), typed(CANARY), CANARY, typed("fine"),
+        self.transcript(self.key, "a.jsonl", call(CANARY, "t1"), typed(CANARY), CANARY,
+                        typed("lowercase " + CANARY), typed("trailing-newline\n"), typed("fine"),
                         {"type": "user", "timestamp": CANARY, "message": {"content": CANARY}})
         self.transcript(self.key, "a/subagents/s.jsonl", typed("nested"))
         result = self.run_script()

@@ -24,7 +24,7 @@ import os
 import re
 import sys
 
-NAME = re.compile(r"^[a-z0-9][a-z0-9:_.-]{0,63}$")
+NAME = re.compile(r"[a-z0-9][a-z0-9:_.-]{0,63}")
 DATE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}")
 WORKTREE = "--claude-worktrees-"
 
@@ -47,7 +47,7 @@ def skill_names(record: dict, seen_ids: set) -> list:
     elif record.get("type") == "user":
         invoked = record.get("invokedSkill")
         names.append(invoked.get("name") if isinstance(invoked, dict) else None)
-    return [n for n in names if isinstance(n, str) and NAME.match(n)]
+    return [n for n in names if isinstance(n, str) and NAME.fullmatch(n)]
 
 
 def read_transcript(path: str) -> tuple:
@@ -91,7 +91,8 @@ def transcripts(home: str):
 
 def count(home: str, repo: str) -> dict:
     # The same folder can be reached through a symlink, so both names count as "here".
-    here = {re.sub(r"[^A-Za-z0-9]", "-", p) for p in (os.path.abspath(repo), os.path.realpath(repo))}
+    here = {re.sub(r"[^A-Za-z0-9]", "-", p).split(WORKTREE, 1)[0]
+            for p in (os.path.abspath(repo), os.path.realpath(repo))}
     result = {"transcripts_here": 0, "transcripts": 0, "unreadable": 0, "oldest": None, "newest": None}
     skills, dates = {}, []
     for key, path in transcripts(home):

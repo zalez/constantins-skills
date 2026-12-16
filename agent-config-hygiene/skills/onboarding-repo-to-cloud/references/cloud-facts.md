@@ -22,7 +22,7 @@ Git hooks live in `.git/` and are not part of a clone. Sign-ins that need a brow
 |---|---|---|
 | **Copy** into `.claude/skills/<name>/` | The default: versioned, reviewable, the same for everyone | You |
 | **claude.ai account** ([plugins](https://claude.ai/customize/plugins), [skills](https://claude.ai/customize/skills/yours)) | A whole plugin, or a personal skill, that the user wants in every repo | The user, once |
-| **Setup script** of the cloud environment | A plugin whose hooks are wanted in the cloud: `claude plugin install <plugin> --marketplace <owner>/<repo>` | The user, per environment |
+| **Setup script** of the cloud environment | A plugin whose hooks are wanted in the cloud: `claude plugin install <plugin> --marketplace <owner>/<repo>` (documented for a shell, not yet tried in a setup script) | The user, per environment |
 
 - On the laptop a personal skill wins over the repo's copy of the same name ([skills](https://code.claude.com/docs/en/skills.md)). A fix made only in the copy never runs there.
 - A copied plugin skill loads beside the plugin's own on the laptop, under its short name.
@@ -42,7 +42,7 @@ npm ci >&2
 # A variable for later commands: echo 'export NAME=value' >> "$CLAUDE_ENV_FILE"
 ```
 
-Keep credentials out of it. A session with several repos runs no repo hooks; there, run the script by hand.
+Keep credentials out of it. A session with several repos runs no repo hooks, and neither does a cloud thread in a claude.ai [project](https://code.claude.com/docs/en/claude-projects.md); there, run the script by hand.
 
 ## Git and GitHub
 

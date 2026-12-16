@@ -39,5 +39,5 @@ Dropped from the first version: tree hashes and the drift command, the survey of
 - [x] **Cloud facts.** `references/cloud-facts.md`, each fact checked against the docs page itself.
 - [x] **Skill.** `SKILL.md`, under 120 lines.
 - [x] **README, manifests.** Plugin version `0.2.0`.
-- [ ] **One independent review** of the whole change, then the PR.
+- [x] **One independent review** of the whole change, then the PR.
 - [ ] **First real use**, with the user: the second repo gets its starting mix, and its first cloud session runs the hand-over prompt. What was awkward becomes edits to the skill.

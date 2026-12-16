@@ -17,7 +17,7 @@ Read [references/cloud-facts.md](references/cloud-facts.md) before recommending 
 
 Find out what you can before asking. If `.claude/skills/README.md` has a `Last review` line, this is a **later run**: do this step, then go to [Later runs](#later-runs).
 
-- **The repo:** stack, CI, instruction files, skills already in it, git hooks, and whether it is public. For a new project there is little or nothing yet; ask what it will be, and what it will be built with.
+- **The repo:** stack, CI, instruction files, skills already in it, git hooks, and whether it is public. For a new project there is little or nothing yet; ask what it will be, what it will be built with, and whether its GitHub repo will be private. Until you know, treat it as public.
 - **The laptop:** the user-level `CLAUDE.md` and its imports, personal skills, enabled plugins, user-level hooks.
 - **Habits:** run `python3 scripts/skill_usage.py --repo <path>` from this skill's folder. It counts past skill use, `here` and `everywhere`. Use the script and leave the transcripts themselves unopened: they hold private conversations. `everywhere` shows what the user relies on, and for a new repo it is the only habit there is. Say how far back the counts reach.
 
@@ -43,14 +43,16 @@ Then ask what you could not find out, in one round, each question with your reco
 
 ## 3. Write
 
-After the user's yes, on a new branch:
+After the user's yes, on a new branch. A folder without git history first needs `git init` and a first commit on `main`.
+
+**For a public repo**, first show the exact text of everything that comes from the user's private files, and wait for a yes to it: `CLAUDE.md` blocks, personal skills, and entries in the list that name a private source.
 
 1. **Skills:** copy each into `.claude/skills/<name>/`, with its licence text in the folder. In a public repo, copy only what its licence lets you share.
 2. **The list:** write `.claude/skills/README.md` (below).
-3. **CLAUDE.md:** add the chosen blocks. For a public repo, first show the exact text that comes from the user's private files and wait for a yes to it.
+3. **CLAUDE.md:** add the chosen blocks.
 4. **Toolchain:** if a fresh clone cannot run the project's checks, add the start hook from the facts page, with CI's versions. Show it before you write it: it runs by itself in every cloud session.
 
-Commit, push and open the PR as the user's own rules say. A new project also needs a GitHub repo before a cloud session can open it; ask before creating one, and ask whether it is private.
+Commit, push and open the PR as the user's own rules say. A new project also needs a GitHub repo before a cloud session can open it; ask before creating one.
 
 `.claude/skills/README.md`:
 
@@ -68,7 +70,7 @@ To change a copied skill, change its source first, then copy it again.
 
 ## Observations
 
-- <YYYY-MM-DD> <missing | in the way | unused | broken in the cloud>: <one line>
+- <YYYY-MM-DD> <missing | in the way | broken in the cloud>: <one line>
 ```
 
 ## The upkeep block
@@ -81,12 +83,12 @@ Goes into the repo's `CLAUDE.md`, because that is the one file every session rea
 `.claude/skills/README.md` lists this repo's skills and why each is here. Keep it honest:
 
 - When a skill would have helped and none was there, one got in the way, or something worked on the laptop but not in the cloud, add one dated line under Observations, in the same commit as the work. No private details.
-- When you finish a piece of work and there are three or more observations, or the last review is over two months old, tell the user in one line: "Skill review due: <main reason>. Run `/agent-config-hygiene:onboarding-repo-to-cloud` on the laptop."
+- When you finish a piece of work and there are three or more observations, or the last review is over two months old, tell the user in one line: "Skill review due: <main reason>. Run `/agent-config-hygiene:onboarding-repo-to-cloud` on the laptop (plugin from `zalez/constantins-skills`)."
 ```
 
 ## 4. Hand over
 
-Give the user this prompt for the first cloud session, and stop there:
+The cloud session sees the setup only once it is in the branch it starts from: tell the user to merge the PR first, or to start the session from that branch. Then give them this prompt for the first session, and stop there:
 
 > List the skills you see, run this project's checks, and add anything missing or broken to the Observations in `.claude/skills/README.md`. Then start on <first task>.
 
@@ -94,8 +96,8 @@ One pass is enough. What it finds is the first input to the upkeep loop, not a f
 
 ## Later runs
 
-1. Read the observations, the list, and the counts. The counts cover this laptop only, so a skill with zero may still be at work in the cloud: call it "unused" when observations or the repo's work agree.
+1. Pull the default branch first, because cloud sessions add observations there. Read the observations, the list, and the counts. The counts cover this laptop only, so a skill with zero may still be at work in the cloud: call it "unused" when observations or the repo's work agree.
 2. Recommend in the form of step 2, changes only: **add** (an observed gap, or a better skill found on the web), **update** (the source has moved on since the noted commit; say what changed), **remove** (unused, in the way, or its job is gone). "Nothing to change" is a good result.
-3. After the yes, write the changes on a branch, delete the observations they settle, and set `Last review` to today, also when nothing changed.
+3. After the yes, write the changes as in step 3, with the same check for a public repo, delete the observations they settle, and set `Last review` to today, also when nothing changed.
 
 If the observations keep pointing at the laptop's own setup, name the skill for that: `consolidating-skill-systems` when several skills claim one job, `verifying-config-references` when the config names things that are gone.

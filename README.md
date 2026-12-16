@@ -87,12 +87,12 @@ in the cloud or are about to start:
 3. It writes the result to a branch.
 
 The first mix only has to be a good start. It leaves a short upkeep block in the
-repo: sessions note which skill was missing, in the way or unused, and tell you
-when a review is due. Run the skill again and it proposes what to add, update or
-remove.
+repo: sessions note which skill was missing, in the way or broken in the cloud,
+and tell you when a review is due. Run the skill again and it proposes what to
+add, update or remove.
 
 To count skill use it reads your past conversations with a script that prints
-only skill names, counts and dates. Nothing leaves your laptop.
+only skill names, counts and dates. Claude sees those, not the conversations.
 
 ### prompting
 
