@@ -19,6 +19,7 @@ Find out what you can before asking. If `.claude/skills/README.md` has a `Last r
 
 - **The repo:** stack, CI, instruction files, skills already in it, git hooks, and whether it is public. For a new project there is little or nothing yet; ask what it will be, what it will be built with, and whether its GitHub repo will be private. Until you know, treat it as public.
 - **The laptop:** the user-level `CLAUDE.md` and its imports, personal skills, enabled plugins, user-level hooks.
+- **The clean run:** run the project's checks in a fresh clone with an empty home folder, keeping only the toolchain: `env -i HOME=<empty folder> PATH="$PATH" <check command>`, plus variables such as `NVM_DIR` that only locate tools. What fails here but passes in the user's checkout depends on this laptop: an AWS profile, a global config file, a tool nobody wrote down.
 - **Habits:** run `python3 scripts/skill_usage.py --repo <path>` from this skill's folder. It counts past skill use, `here` and `everywhere`. Use the script and leave the transcripts themselves unopened: they hold private conversations. `everywhere` shows what the user relies on, and for a new repo it is the only habit there is. Say how far back the counts reach.
 
 ## 2. Recommend
@@ -37,7 +38,7 @@ Reply with two short tables and a list. Every row has a recommendation and a one
 - Always include the [upkeep block](#the-upkeep-block), and a line saying that the file holds on the laptop and in the cloud, with the steps that stay local (deploys, anything needing credentials).
 - A rule that lets the agent act without asking is not a block to copy. Say that it will not reach the cloud, and name the command that sets it up (for decision-velocity: `/decision-velocity:setting-up-doors`, this project).
 
-**What would go missing silently**: every laptop-only gate, such as a pre-push hook, with a replacement that runs everywhere: a CI job, a make target, or a line in `CLAUDE.md`.
+**What would go missing silently**: every laptop-only gate, such as a pre-push hook, with a replacement that runs everywhere: a CI job, a make target, or a line in `CLAUDE.md`. Add every failure of the clean run, with its fix in the repo.
 
 Then ask what you could not find out, in one round, each question with your recommended answer.
 
@@ -51,8 +52,11 @@ After the user's yes, on a new branch. A folder without git history first needs 
 2. **The list:** write `.claude/skills/README.md` (below).
 3. **CLAUDE.md:** add the chosen blocks.
 4. **Toolchain:** if a fresh clone cannot run the project's checks, add the start hook from the facts page, with CI's versions. Show it before you write it: it runs by itself in every cloud session.
+5. **The install note:** in `CLAUDE.md`, say what to do when a tool is missing: the script to run again, the file that pins the versions, what may be installed without asking, and which checks stay on the laptop.
 
-Commit, push and open the PR as the user's own rules say. A new project also needs a GitHub repo before a cloud session can open it; ask before creating one.
+Commit, then repeat the clean run on that commit before you push. It passes, or the install note names each remaining failure.
+
+Push and open the PR as the user's own rules say. A new project also needs a GitHub repo before a cloud session can open it; ask before creating one.
 
 `.claude/skills/README.md`:
 
@@ -83,14 +87,14 @@ Goes into the repo's `CLAUDE.md`, because that is the one file every session rea
 `.claude/skills/README.md` lists this repo's skills and why each is here. Keep it honest:
 
 - When a skill would have helped and none was there, one got in the way, or something worked on the laptop but not in the cloud, add one dated line under Observations, in the same commit as the work. No private details.
-- When you finish a piece of work and there are three or more observations, or the last review is over two months old, tell the user in one line: "Skill review due: <main reason>. Run `/agent-config-hygiene:onboarding-repo-to-cloud` on the laptop (plugin from `zalez/constantins-skills`)."
+- When you finish a piece of work and there are three or more observations, or the last review is over two months old, tell the user in one line: "Skill review due: <main reason>. Run the `onboarding-repo-to-cloud` skill on the laptop (from `zalez/constantins-skills`)."
 ```
 
 ## 4. Hand over
 
 The cloud session sees the setup only once it is in the branch it starts from: tell the user to merge the PR first, or to start the session from that branch. Then give them this prompt for the first session, and stop there:
 
-> List the skills you see, run this project's checks, and add anything missing or broken to the Observations in `.claude/skills/README.md`. Then start on <first task>.
+> This is the first session in `<owner>/<repo>` after its cloud onboarding. `.claude/skills/README.md` should already exist; if it doesn't, stop and tell me, because this is the wrong repo or branch. List the project's skills and run <the check commands>. If a tool is missing, follow the install note in `CLAUDE.md` and try again. Add what is still missing or broken to the Observations. Then start on <first task>.
 
 One pass is enough. What it finds is the first input to the upkeep loop, not a failed test to repeat.
 
