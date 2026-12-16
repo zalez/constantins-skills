@@ -37,10 +37,14 @@ Only when a fresh clone cannot run the project's checks. `CLAUDE_CODE_REMOTE` is
 set -euo pipefail
 [ "${CLAUDE_CODE_REMOTE:-}" = "true" ] || exit 0
 cd "$CLAUDE_PROJECT_DIR"
-# Example: install what the lock file names, with the versions CI uses. Progress goes to stderr.
-npm ci >&2
+# Example: install what the lock file names, with the versions CI uses.
+npm ci >&2 || echo "Setup: npm ci failed. Run scripts/cloud_setup.sh again and read its output."
 # A variable for later commands: echo 'export NAME=value' >> "$CLAUDE_ENV_FILE"
 ```
+
+Claude sees a start hook's stdout, and never its stderr when the hook exits 0 ([hooks](https://code.claude.com/docs/en/hooks.md#exit-code-0)). Send progress to stderr, and print one line to stdout for anything that failed.
+
+On a self-hosted machine, such as the user's own server, `CLAUDE_CODE_REMOTE` is not set. If the repo is also used there, drop that line and let each step skip itself when its work is done.
 
 Keep credentials out of it. A session with several repos runs no repo hooks, and neither does a cloud thread in a claude.ai [project](https://code.claude.com/docs/en/claude-projects.md); there, run the script by hand.
 
