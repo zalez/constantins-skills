@@ -1,6 +1,6 @@
 # What reaches a Claude Code cloud session
 
-Checked against the Claude Code docs on 2026-12-16; lines marked *seen* were also observed in a real cloud session. Valid for Anthropic-hosted environments. If something here does not match what you see, trust what you see and check the linked page.
+Checked against the Claude Code docs on 2026-12-16; anything marked *seen* was also observed in a real session. Valid for Anthropic-hosted environments, except where another machine is named. If something here does not match what you see, trust what you see and check the linked page.
 
 ## What carries over
 
@@ -28,29 +28,58 @@ Git hooks live in `.git/` and are not part of a clone. Sign-ins that need a brow
 - A copied plugin skill loads beside the plugin's own on the laptop, under its short name.
 - Preferences that must not go into a public repo can be written to `~/.claude/CLAUDE.md` by the setup script. Anyone who uses the environment can read that script, so no secrets.
 
+## The machines
+
+| | Laptop | Anthropic's cloud | The user's own server |
+|---|---|---|---|
+| `CLAUDE_CODE_REMOTE` | unset | `true` (*seen*) | unset |
+| Skills and plugins of the claude.ai account | yes | yes (*seen*) | yes (*seen*) |
+| User | normal | root (*seen*) | normal |
+| `gh pr`, `gh issue` | work | 403, see below (*seen*) | work (*seen*) |
+| Sign-ins such as AWS SSO | yes | no | ask |
+
+Three things that broke checks in the cloud, all *seen* on 2026-12-16:
+
+- **Node:** version 22 is first on `PATH`; 24 is in `/opt/node24/bin`.
+- **Root reads every file:** a test that expects "permission denied" after `chmod 0` fails. Let it skip for root.
+- **Java prints `Picked up JAVA_TOOL_OPTIONS…` on stderr**, also for `_JAVA_OPTIONS`. A tool that counts stderr lines as errors, such as `html5validator`, fails without a message. Run it with both variables unset.
+
 ## Start hook
 
-Only when a fresh clone cannot run the project's checks. `CLAUDE_CODE_REMOTE` is `true` in the cloud (*seen*) and never on the laptop ([hooks](https://code.claude.com/docs/en/hooks.md)). Register it in `.claude/settings.json` under `SessionStart`, matcher `startup|resume`, as `bash "$CLAUDE_PROJECT_DIR/scripts/cloud_setup.sh"`:
+Only when a fresh clone cannot run the project's checks. One script for every machine: each step skips itself when its work is done, so a set-up laptop only pays for the check. Register it in `.claude/settings.json` under `SessionStart`, matcher `startup|resume`, as `bash "$CLAUDE_PROJECT_DIR/scripts/session_setup.sh"`, or wherever the repo keeps its scripts. An example for a Node project:
 
 ```bash
 #!/usr/bin/env bash
-set -euo pipefail
-[ "${CLAUDE_CODE_REMOTE:-}" = "true" ] || exit 0
-cd "$CLAUDE_PROJECT_DIR"
-# Example: install what the lock file names, with the versions CI uses.
-npm ci >&2 || echo "Setup: npm ci failed. Run scripts/cloud_setup.sh again and read its output."
-# A variable for later commands: echo 'export NAME=value' >> "$CLAUDE_ENV_FILE"
+# Makes a checkout able to run the project's checks. Each step skips itself when its work is done.
+set -uo pipefail
+cd "${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}" || exit 0
+say() { echo "Setup: $*"; }  # stdout: Claude sees it
+
+want=24  # better: read it from the file that pins it for CI
+if [ "$(node --version 2>/dev/null | cut -d. -f1)" != "v$want" ]; then
+  if [ -x "/opt/node$want/bin/node" ]; then  # Anthropic's cloud image
+    export PATH="/opt/node$want/bin:$PATH"
+    [ -z "${CLAUDE_ENV_FILE:-}" ] || echo "export PATH=\"/opt/node$want/bin:\$PATH\"" >> "$CLAUDE_ENV_FILE"
+  else
+    say "CI uses Node $want, this machine has $(node --version 2>/dev/null || echo none)."
+  fi
+fi
+
+if [ ! node_modules/.package-lock.json -nt package-lock.json ]; then
+  npm ci >&2 || say "npm ci failed. Run scripts/session_setup.sh again and read its output."
+fi
+exit 0
 ```
 
-Claude sees a start hook's stdout, and never its stderr when the hook exits 0 ([hooks](https://code.claude.com/docs/en/hooks.md#exit-code-0)). Send progress to stderr, and print one line to stdout for anything that failed.
-
-On a self-hosted machine, such as the user's own server, `CLAUDE_CODE_REMOTE` is not set. If the repo is also used there, drop that line and let each step skip itself when its work is done.
-
-Keep credentials out of it. A session with several repos runs no repo hooks, and neither does a cloud thread in a claude.ai [project](https://code.claude.com/docs/en/claude-projects.md); there, run the script by hand.
+- Claude sees a start hook's stdout, and never its stderr when the hook exits 0 ([hooks](https://code.claude.com/docs/en/hooks.md#exit-code-0); *seen*: a Node warning on stderr went unnoticed). Progress goes to stderr, and one line to stdout for anything that is missing or failed.
+- With uv, use `uv sync --inexact`: it leaves packages installed by hand alone. Where the user's server has `mise`, let the script run `mise install`, with a `mise.toml` that pins CI's versions.
+- Install the git hooks here too, if the project has any.
+- Keep credentials out of it.
+- A session with several repos runs no repo hooks, and neither does a cloud thread in a claude.ai [project](https://code.claude.com/docs/en/claude-projects.md); there, run the script by hand.
 
 ## Git and GitHub
 
-- `origin` is the plain GitHub URL, and the session works on its own `claude/…` branch (*seen*).
+- `origin` is the plain GitHub URL, and the session works on its own `claude/…` branch (*seen*). It is told to push that branch and to open a PR only when asked (*seen*). If the user wants a PR every time, the repo's `CLAUDE.md` has to say so.
 - `gh pr`, `gh issue` and `gh repo view` fail with a 403, because they use GraphQL (*seen*). `gh api repos/<owner>/<repo>/…` works for the session's own repo.
 - The proxy refuses branch deletions, and pushes of anything but a branch, such as a tag ([GitHub proxy](https://code.claude.com/docs/en/cloud-environments.md#github-proxy)).
 - The machine is Linux: laptop commands in `CLAUDE.md` that only work on macOS need a form that runs on both.
