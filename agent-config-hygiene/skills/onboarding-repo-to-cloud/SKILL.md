@@ -15,10 +15,13 @@ Read [references/cloud-facts.md](references/cloud-facts.md) before recommending 
 
 ## 1. Look
 
-Find out what you can before asking. If `.claude/skills/README.md` has a `Last review` line, this is a **later run**: do this step, then go to [Later runs](#later-runs).
+Ask one thing first, because the rest depends on it: **where will this repo run?** Besides the laptop and Anthropic's cloud, that may be a machine of the user's own, such as a server. For each, ask whether the sign-ins the project needs (AWS, for example) work there.
+
+Find out the rest yourself before asking. If `.claude/skills/README.md` has a `Last review` line, this is a **later run**: do this step, then go to [Later runs](#later-runs).
 
 - **The repo:** stack, CI, instruction files, skills already in it, git hooks, and whether it is public. For a new project there is little or nothing yet; ask what it will be, what it will be built with, and whether its GitHub repo will be private. Until you know, treat it as public.
 - **The laptop:** the user-level `CLAUDE.md` and its imports, personal skills, enabled plugins, user-level hooks.
+- **Sources:** for each personal skill you may copy, find where it comes from: a symlink target, a git remote, a note or licence in its folder. Without such a clue, ask the user; a web search by name finds many copies and not the original. Confirm a source by comparing the files with it, and take the commit and licence from there. A skill counts as the user's own work only when they say so.
 - **The clean run:** run the project's checks in a fresh clone with an empty home folder, keeping only the toolchain: `env -i HOME=<empty folder> PATH="$PATH" <check command>`, plus variables such as `NVM_DIR` that only locate tools. What fails here but passes in the user's checkout depends on this laptop: an AWS profile, a global config file, a tool nobody wrote down.
 - **Habits:** run `python3 scripts/skill_usage.py --repo <path>` from this skill's folder. It counts past skill use, `here` and `everywhere`. Use the script and leave the transcripts themselves unopened: they hold private conversations. `everywhere` shows what the user relies on, and for a new repo it is the only habit there is. Say how far back the counts reach.
 
@@ -34,11 +37,11 @@ Reply with two short tables and a list. Every row has a recommendation and a one
 
 **CLAUDE.md blocks**: `Block | Take, adapt or leave | Reason`
 
-- The blocks are the sections and rules of the user's own `CLAUDE.md`, cut where each still makes sense alone. Recommend the ones this repo's work needs, and adapt those that name laptop paths, tools or an operating system the cloud does not have.
-- Always include the [upkeep block](#the-upkeep-block), and a line saying that the file holds on the laptop and in the cloud, with the steps that stay local (deploys, anything needing credentials).
+- The blocks are the sections and rules of the user's own `CLAUDE.md`, cut where each still makes sense alone. Recommend the ones this repo's work needs, and adapt those that name laptop paths, tools or an operating system the cloud does not have. Git rules differ per machine: the commit identity is the one configured on that machine, never a private address, and a rule such as "commit straight to `main`" may hold only on the laptop.
+- Always include the [upkeep block](#the-upkeep-block), and a line naming every place the file holds, with the steps that run only where a sign-in works (deploys, anything needing credentials).
 - A rule that lets the agent act without asking is not a block to copy. Say that it will not reach the cloud, and name the command that sets it up (for decision-velocity: `/decision-velocity:setting-up-doors`, this project).
 
-**What would go missing silently**: every laptop-only gate, such as a pre-push hook, with a replacement that runs everywhere: a CI job, a make target, or a line in `CLAUDE.md`. Add every failure of the clean run, with its fix in the repo.
+**What would go missing silently**: every laptop-only gate, such as a pre-push hook, with a replacement that runs everywhere: a CI job, a make target, or a line in `CLAUDE.md`. A CI job counts only if it runs on pull requests, because that is how cloud work arrives. Add every failure of the clean run, with its fix in the repo.
 
 Then ask what you could not find out, in one round, each question with your recommended answer.
 
@@ -51,7 +54,7 @@ After the user's yes, on a new branch. A folder without git history first needs 
 1. **Skills:** copy each into `.claude/skills/<name>/`, with its licence text in the folder. In a public repo, copy only what its licence lets you share.
 2. **The list:** write `.claude/skills/README.md` (below).
 3. **CLAUDE.md:** add the chosen blocks.
-4. **Toolchain:** if a fresh clone cannot run the project's checks, add the start hook from the facts page, with CI's versions. Show it before you write it: it runs by itself in every cloud session.
+4. **Toolchain:** if a fresh clone cannot run the project's checks, add the start hook from the facts page, with CI's versions. It runs by itself at every session start, so name it in the PR and ask the user to read it before they merge or start a session from the branch.
 5. **The install note:** in `CLAUDE.md`, say what to do when a tool is missing: the script to run again, the file that pins the versions, what may be installed without asking, and which checks stay on the laptop.
 
 Commit, then repeat the clean run on that commit before you push. It passes, or the install note names each remaining failure.
@@ -74,8 +77,10 @@ To change a copied skill, change its source first, then copy it again.
 
 ## Observations
 
-- <YYYY-MM-DD> <missing | in the way | broken in the cloud>: <one line>
+None yet.
 ```
+
+An observation is one line, written when something has happened, not when you expect it: `- <YYYY-MM-DD>, <machine>: <missing | in the way | broken>: <what>`.
 
 ## The upkeep block
 
