@@ -26,6 +26,13 @@
       "version": "0.2.0",
       "source": "./decision-velocity",
       "author": { "name": "Constantin Gonzalez", "email": "constantin@glez.de" }
+    },
+    {
+      "name": "coding-workflow",
+      "description": "Plan and execute multi-step coding work: plans record decisions, subagents implement, review scales with risk",
+      "version": "0.1.0",
+      "source": "./coding-workflow",
+      "author": { "name": "Constantin Gonzalez", "email": "constantin@glez.de" }
     }
   ],
   "version": "0.1.0"
