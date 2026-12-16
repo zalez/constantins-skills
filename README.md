@@ -22,7 +22,7 @@ skills — only whole plugins. Small plugins keep the choice yours.
 
 ### agent-config-hygiene
 
-Two skills for the layer that loads into every session and never complains when
+Three skills for the layer that loads into every session and never complains when
 it goes wrong.
 
 `/doctor`, Claude Code's built-in checkup, asks whether your config is **used**.
@@ -32,6 +32,7 @@ These ask different questions:
 |---|---|---|
 | `consolidating-skill-systems` | Who **owns** each job, when several skill sets claim it? | you type it |
 | `verifying-config-references` | Is what the config asserts still **true**? | fires on its own |
+| `onboarding-repo-to-cloud` | Does it **reach** a session in the cloud? | you type it |
 
 **consolidating-skill-systems** — you installed two or more skill sets. Each is
 good. Together they fight: three claim "this is broken", two claim "help me think
@@ -73,6 +74,25 @@ that file:
 The fixture holds two real findings and four traps. The traps are the point: the
 most common failure is flagging every *name* in the config instead of every
 *dependency*.
+
+**onboarding-repo-to-cloud** — a cloud session sees only the repo. Your personal
+skills, plugins and user-level `CLAUDE.md` stay on the laptop, and nothing tells
+you they are missing. Run this on the laptop, in a project you want to continue
+in the cloud or are about to start:
+
+1. It looks at the repo, your setup, and how often you really use each skill.
+2. It recommends a starting mix of skills (a few from the web included) and
+   blocks of your own `CLAUDE.md`, each with a reason. You answer "yes, but not
+   3 and 7".
+3. It writes the result to a branch.
+
+The first mix only has to be a good start. It leaves a short upkeep block in the
+repo: sessions note which skill was missing, in the way or broken in the cloud,
+and tell you when a review is due. Run the skill again and it proposes what to
+add, update or remove.
+
+To count skill use it reads your past conversations with a script that prints
+only skill names, counts and dates. Claude sees those, not the conversations.
 
 ### prompting
 
@@ -136,13 +156,20 @@ One consequence: `disable-model-invocation` is Claude Code-only and isn't in the
 at the cost of paying its description in every session forever. For a
 once-a-year skill, the gate is the better trade.
 
+`onboarding-repo-to-cloud` is user-invoked for the same reason: you run it when a
+project moves to the cloud, and when the repo says a review is due.
+
 `setting-up-doors` is user-invoked for a different reason: it writes authority
 into your instructions, so only you should start it, however often you need it.
 It stays Claude Code-only: here the gate is the point.
 
 ## Status
 
-The two `agent-config-hygiene` skills have been run against real configuration —
+`onboarding-repo-to-cloud` is new. Its script is tested and its facts are checked
+against the Claude Code docs, but it has not yet onboarded a real project. How its
+upkeep block behaves over weeks of work is unknown.
+
+The other two `agent-config-hygiene` skills have been run against real configuration —
 the consolidation skill produced the setup described in its `EXAMPLE.md`, and the
 verification skill was tested twice against purpose-built fixtures, the second of
 which ships as its regression test.
