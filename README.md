@@ -11,6 +11,7 @@ Add the marketplace once, then enable only the plugins you want:
 /plugin marketplace add zalez/constantins-skills
 /plugin install agent-config-hygiene@constantins-skills
 /plugin install prompting@constantins-skills
+/plugin install decision-velocity@constantins-skills
 ```
 
 Plugins are grouped by theme rather than shipped as one bundle, because
@@ -21,7 +22,7 @@ skills — only whole plugins. Small plugins keep the choice yours.
 
 ### agent-config-hygiene
 
-Two skills for the layer that loads into every session and never complains when
+Three skills for the layer that loads into every session and never complains when
 it goes wrong.
 
 `/doctor`, Claude Code's built-in checkup, asks whether your config is **used**.
@@ -31,6 +32,7 @@ These ask different questions:
 |---|---|---|
 | `consolidating-skill-systems` | Who **owns** each job, when several skill sets claim it? | you type it |
 | `verifying-config-references` | Is what the config asserts still **true**? | fires on its own |
+| `onboarding-repo-to-cloud` | Does it **reach** a session in the cloud? | you type it |
 
 **consolidating-skill-systems** — you installed two or more skill sets. Each is
 good. Together they fight: three claim "this is broken", two claim "help me think
@@ -73,6 +75,25 @@ The fixture holds two real findings and four traps. The traps are the point: the
 most common failure is flagging every *name* in the config instead of every
 *dependency*.
 
+**onboarding-repo-to-cloud** — a cloud session sees only the repo. Your personal
+skills, plugins and user-level `CLAUDE.md` stay on the laptop, and nothing tells
+you they are missing. Run this on the laptop, in a project you want to continue
+in the cloud or are about to start:
+
+1. It looks at the repo, your setup, and how often you really use each skill.
+2. It recommends a starting mix of skills (a few from the web included) and
+   blocks of your own `CLAUDE.md`, each with a reason. You answer "yes, but not
+   3 and 7".
+3. It writes the result to a branch.
+
+The first mix only has to be a good start. It leaves a short upkeep block in the
+repo: sessions note which skill was missing, in the way or broken in the cloud,
+and tell you when a review is due. Run the skill again and it proposes what to
+add, update or remove.
+
+To count skill use it reads your past conversations with a script that prints
+only skill names, counts and dates. Claude sees those, not the conversations.
+
 ### prompting
 
 **delegation-brief-builder** — turns rough ideas into well-structured prompts,
@@ -85,12 +106,43 @@ portable — copy-paste ready for any AI tool.
 Background: [How to stop engineering prompts and start
 delegating](https://constantin.glez.de/posts/2026-02-17-how-to-stop-engineering-prompts-and-start-delegating/).
 
-## Why one skill is typed and the others fire on their own
+### decision-velocity
 
-Invocation choice follows **frequency**.
+**one-way-two-way-doors** — an agent that stops to ask before every routine,
+reversible step (commit, push a branch, open a PR, start the next task of a plan
+you already approved) makes you the bottleneck. This skill applies the one-way /
+two-way door split from Amazon's 2015 shareholder letter: walk through the doors
+the agent can undo alone, and bring you only the ones it cannot.
 
-`verifying-config-references` and `delegation-brief-builder` are model-invoked:
-each fires on situations you wouldn't think to name. They pay their description
+Every action gets one of six verdicts:
+
+| Verdict | What the agent does |
+|---|---|
+| `walk` | Two-way door, gates green: does it, writes the undo line first, logs it. |
+| `convert` | One-way door with a reversible route (branch, draft PR, dry run): takes that route, then walks. |
+| `check` | Reversibility unknown: one read-only step to find out, then decides. |
+| `ask` | One-way door: parks it, finishes the rest, brings one brief with a recommendation. |
+| `ask-intent` | The question is what you want, not what undo costs: asks you. |
+| `human-step` | Only you can do it (sign-in, secret entry): requests it early, keeps working. |
+
+It does nothing until you authorise it. Quick start:
+
+```
+/plugin marketplace add zalez/constantins-skills
+/plugin install decision-velocity@constantins-skills
+/decision-velocity:setting-up-doors
+```
+
+The last line is the typed setup: it shows the exact text it would add to your
+instructions and writes it only after you say yes. What it changes, the modes
+and the safety model are in [the plugin's manual](decision-velocity/README.md).
+
+## Why some skills are typed and the others fire on their own
+
+Invocation choice follows **frequency**, with one exception.
+
+`verifying-config-references`, `delegation-brief-builder` and
+`one-way-two-way-doors` are model-invoked: each fires on situations you wouldn't think to name. They pay their description
 in context in every session for that.
 
 `consolidating-skill-systems` is user-invoked (`disable-model-invocation: true`):
@@ -103,9 +155,20 @@ One consequence: `disable-model-invocation` is Claude Code-only and isn't in the
 at the cost of paying its description in every session forever. For a
 once-a-year skill, the gate is the better trade.
 
+`onboarding-repo-to-cloud` is user-invoked for the same reason: you run it when a
+project moves to the cloud, and when the repo says a review is due.
+
+`setting-up-doors` is user-invoked for a different reason: it writes authority
+into your instructions, so only you should start it, however often you need it.
+It stays Claude Code-only: here the gate is the point.
+
 ## Status
 
-The two `agent-config-hygiene` skills have been run against real configuration —
+`onboarding-repo-to-cloud` is new. Its script is tested and its facts are checked
+against the Claude Code docs, but it has not yet onboarded a real project. How its
+upkeep block behaves over weeks of work is unknown.
+
+The other two `agent-config-hygiene` skills have been run against real configuration —
 the consolidation skill produced the setup described in its `EXAMPLE.md`, and the
 verification skill was tested twice against purpose-built fixtures, the second of
 which ships as its regression test.
@@ -118,6 +181,9 @@ where it breaks are the most useful thing you can send.
 
 `delegation-brief-builder` has been in use since February 2026 and was previously
 published as a standalone `.skill` download.
+
+`decision-velocity` is new. Its scenario test passes, but it has not yet been used
+across many projects. Expect the wording to keep moving once it meets real work.
 
 ## License
 
