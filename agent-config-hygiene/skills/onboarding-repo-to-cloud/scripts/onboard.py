@@ -20,6 +20,10 @@ and it reads only these fields of a line (layout OBSERVED in Claude Code, not do
 
 Skill names that do not match NAME and hook events that do not match EVENT are dropped
 silently, so no free text from a transcript can reach the output.
+
+`session_start_hooks` prints command strings from the repo's committed .claude/settings.json,
+not from transcripts. The repo is the git top level of --repo. Two different repo paths can
+encode to the same transcript key (e.g. `a-b` and `a.b`); their sessions are then counted together.
 """
 import argparse
 import datetime
@@ -31,8 +35,8 @@ import sys
 
 NAME = re.compile(r"^[a-z0-9][a-z0-9:_.-]{0,63}$")
 EVENT = re.compile(r"^[A-Za-z][A-Za-z0-9]{0,39}$")
-DATE = re.compile(r"^\d{4}-\d{2}-\d{2}")
-LICENCE = re.compile(r"^(licen[cs]e|copying)(\.[^.]+)?$", re.IGNORECASE)
+DATE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}")
+LICENCE = re.compile(r"^(licen[cs]e|copying)([.-][A-Za-z0-9._-]*)?$", re.IGNORECASE)
 IMPORT = re.compile(r"(?<!\S)@(\S+)")
 INSTRUCTION_FILES = ("CLAUDE.md", "AGENTS.md", ".claude/CLAUDE.md")
 MAX_IMPORT_DEPTH = 5
@@ -45,7 +49,7 @@ def read_json(path: str) -> dict:
     try:
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return data if isinstance(data, dict) else {}
 
@@ -76,9 +80,13 @@ def skill_folders(path: str) -> list:
     return sorted(n for n in names if os.path.isfile(os.path.join(path, n, "SKILL.md")))
 
 
-def strip_userinfo(url: str) -> str:
-    """Drop `user:token@` from a URL so no credential reaches the output."""
-    return re.sub(r"^([a-z][a-z0-9+.-]*://)[^/@]*@", r"\1", url, flags=re.IGNORECASE)
+def strip_credentials(url: str) -> str:
+    """Drop `user:token@` (up to the last `@` before the path) and, for http(s), `?query` and
+    `#fragment`, so no credential in a remote URL reaches the output."""
+    url = re.sub(r"^([a-z][a-z0-9+.-]*://)[^/]*@", r"\1", url, flags=re.IGNORECASE)
+    if re.match(r"^https?://", url, flags=re.IGNORECASE):
+        url = re.split(r"[?#]", url, maxsplit=1)[0]
+    return url
 
 
 # --- repo ----------------------------------------------------------------------------------
@@ -112,7 +120,8 @@ def survey_repo(repo: str) -> dict:
     remote = git(repo, "remote", "get-url", "origin")
     workflows = os.path.join(repo, ".github", "workflows")
     try:
-        workflow_names = sorted(n for n in os.listdir(workflows) if os.path.isfile(os.path.join(workflows, n)))
+        workflow_names = sorted(n for n in os.listdir(workflows)
+                                if n.endswith((".yml", ".yaml")) and os.path.isfile(os.path.join(workflows, n)))
     except OSError:
         workflow_names = []
     try:
@@ -121,7 +130,7 @@ def survey_repo(repo: str) -> dict:
         root_names = []
     return {
         "root": repo,
-        "remote": strip_userinfo(remote) if remote else None,
+        "remote": strip_credentials(remote) if remote else None,
         "instruction_files": [f for f in INSTRUCTION_FILES if os.path.isfile(os.path.join(repo, f))],
         "project_skills": skill_folders(os.path.join(repo, ".claude", "skills")),
         "workflows": workflow_names,
@@ -182,13 +191,14 @@ def survey_laptop(home: str) -> dict:
 
 # --- transcripts ---------------------------------------------------------------------------
 
-def transcript_dirs(home: str, repo: str) -> list:
+def transcript_dirs(home: str, paths: list) -> list:
+    """Folders under <home>/projects whose name is the key of one of `paths`, or a worktree of it."""
     projects = os.path.join(home, "projects")
     try:
         names = os.listdir(projects)
     except OSError:
         return []
-    keys = {re.sub(r"[^A-Za-z0-9]", "-", p) for p in (repo, os.path.realpath(repo))}
+    keys = {re.sub(r"[^A-Za-z0-9]", "-", p) for p in paths}
     return sorted(os.path.join(projects, n) for n in names
                   if os.path.isdir(os.path.join(projects, n))
                   and any(n == k or n.startswith(k + "--claude-worktrees-") for k in keys))
@@ -224,7 +234,8 @@ def line_uses(record: dict, seen_ids: set) -> tuple:
 
 
 def read_transcript(path: str):
-    """Per-file tally, or None when the file cannot be read: (skills, events, dates, broken lines)."""
+    """Per-file tally, or None when the file cannot be read: (skills, events, dates, broken lines),
+    where dates holds at most the file's oldest and newest date."""
     skills, events, dates, broken, seen_ids = {}, {}, [], 0, set()
     try:
         with open(path, "rb") as handle:
@@ -233,14 +244,14 @@ def read_transcript(path: str):
                     continue
                 try:
                     record = json.loads(raw.decode("utf-8"))
-                except ValueError:  # covers UnicodeDecodeError
+                except (ValueError, RecursionError):  # ValueError covers UnicodeDecodeError
                     broken += 1
                     continue
                 if not isinstance(record, dict):
                     continue
                 stamp = record.get("timestamp")
                 if isinstance(stamp, str) and DATE.match(stamp):
-                    dates.append(stamp[:10])
+                    dates = [min(dates + [stamp[:10]]), max(dates + [stamp[:10]])]
                 found_skills, found_events = line_uses(record, seen_ids)
                 for name in found_skills:
                     skills[name] = skills.get(name, 0) + 1
@@ -254,8 +265,8 @@ def read_transcript(path: str):
     return skills, events, dates, broken
 
 
-def survey_usage(home: str, repo: str) -> dict:
-    folders = transcript_dirs(home, repo)
+def survey_usage(home: str, paths: list) -> dict:
+    folders = transcript_dirs(home, paths)
     usage = {"transcript_dirs": len(folders), "transcripts": 0, "unreadable": 0,
              "oldest": None, "newest": None, "skills": {}, "hook_events": {}}
     dates = []
@@ -276,7 +287,7 @@ def survey_usage(home: str, repo: str) -> dict:
             skills, events, file_dates, broken = tally
             usage["transcripts"] += 1
             usage["unreadable"] += broken
-            dates.extend(file_dates)
+            dates = [min(dates + file_dates), max(dates + file_dates)]
             for target, counts in (("skills", skills), ("hook_events", events)):
                 for key, count in counts.items():
                     usage[target][key] = usage[target].get(key, 0) + count
@@ -296,10 +307,11 @@ def named_in(texts: list, names: set) -> list:
 
 # --- commands ------------------------------------------------------------------------------
 
-def survey(repo: str, home: str) -> dict:
+def survey(repo: str, home: str, keys: list) -> dict:
+    """`repo` is the git top level; `keys` the paths whose transcript folders belong to it."""
     repo_part = survey_repo(repo)
     laptop = survey_laptop(home)
-    usage = survey_usage(home, repo)
+    usage = survey_usage(home, keys)
     enabled = [p["id"] for p in laptop["plugins"] if p["enabled"]]
     plugin_names = plugin_skills(home, enabled)
     candidates = set(repo_part["project_skills"]) | set(laptop["personal_skills"]) | set(plugin_names)
@@ -314,10 +326,19 @@ def main(argv=None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     survey_cmd = commands.add_parser("survey", help="inventory the repo, the laptop and past skill use")
     survey_cmd.add_argument("--repo", required=True, help="path of the repo's checkout")
-    survey_cmd.add_argument("--claude-home", default=os.path.join("~", ".claude"), help="default: ~/.claude")
+    survey_cmd.add_argument("--claude-home", default=os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join("~", ".claude"),
+                            help="default: $CLAUDE_CONFIG_DIR, else ~/.claude")
     args = parser.parse_args(argv)
     if args.command == "survey":
-        result = survey(repo=os.path.abspath(args.repo), home=os.path.abspath(os.path.expanduser(args.claude_home)))
+        given = os.path.abspath(args.repo)
+        root = git(given, "rev-parse", "--show-toplevel")
+        if not root:
+            sys.stderr.write("onboard.py: --repo is not inside a git repository\n")
+            return 2
+        root = os.path.abspath(root)
+        # Sessions started through another name of the same folder (a symlink) are keyed by that name.
+        keys = [root] + ([given] if given != root and os.path.realpath(given) == os.path.realpath(root) else [])
+        result = survey(repo=root, home=os.path.abspath(os.path.expanduser(args.claude_home)), keys=keys)
         json.dump(result, sys.stdout, indent=2)
         sys.stdout.write("\n")
     return 0

@@ -56,6 +56,7 @@ class Fixture:
         self.home = os.path.join(self.base, "home")
         os.makedirs(self.repo)
         os.makedirs(self.home)
+        subprocess.run(["git", "-C", self.repo, "init", "-q"], check=True)
         self.key = project_key(os.path.abspath(self.repo))
 
     def transcript(self, folder: str, name: str, text: str) -> str:
@@ -63,13 +64,13 @@ class Fixture:
         write(path, text)
         return path
 
-    def run(self, *extra: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            [sys.executable, SCRIPT, "survey", "--repo", self.repo, "--claude-home", self.home, *extra],
-            capture_output=True, text=True, check=False)
+    def run(self, repo: str = "", env: dict = None, home: bool = True) -> subprocess.CompletedProcess:
+        command = [sys.executable, SCRIPT, "survey", "--repo", repo or self.repo]
+        return subprocess.run(command + (["--claude-home", self.home] if home else []),
+                              capture_output=True, text=True, check=False, env=env)
 
-    def survey(self) -> dict:
-        done = self.run()
+    def survey(self, repo: str = "") -> dict:
+        done = self.run(repo=repo)
         if done.returncode != 0:
             raise AssertionError(f"exit {done.returncode}: {done.stderr}")
         return json.loads(done.stdout)
@@ -161,6 +162,27 @@ class SurveyUsage(unittest.TestCase):
         usage = fx.survey()["usage"]
         self.assertEqual((usage["unreadable"], usage["transcripts"], usage["skills"]), (1, 0, {}))
 
+    def test_survey_survives_deeply_nested_line(self):
+        fx = Fixture(self)
+        fx.transcript(fx.key, "a.jsonl", jsonl("[" * 200_000, typed_skill("after")))
+        write(os.path.join(fx.repo, ".claude", "settings.json"), "[" * 200_000)
+        done = fx.run()
+        self.assertEqual(done.returncode, 0, done.stderr[-300:])
+        usage = json.loads(done.stdout)["usage"]
+        self.assertEqual((usage["unreadable"], usage["skills"]), (1, {"after": 1}))
+
+    def test_survey_counts_unreadable_folder_once(self):
+        fx = Fixture(self)
+        fx.transcript(fx.key, "a.jsonl", jsonl(typed_skill("hidden")))
+        folder = os.path.join(fx.home, "projects", fx.key)
+        os.chmod(folder, 0)
+        self.addCleanup(os.chmod, folder, 0o755)
+        if os.access(folder, os.R_OK):
+            self.skipTest("running as a user who can read anything")
+        usage = fx.survey()["usage"]
+        self.assertEqual((usage["transcript_dirs"], usage["unreadable"], usage["transcripts"], usage["skills"]),
+                         (1, 1, 0, {}))
+
     def test_survey_dates_fall_back_to_mtime(self):
         fx = Fixture(self)
         path = fx.transcript(fx.key, "a.jsonl", jsonl({"type": "user", "invokedSkill": {"name": "a"}}))
@@ -188,8 +210,7 @@ class SurveyWhole(unittest.TestCase):
     def test_survey_matches_expected_json(self):
         fx = Fixture(self)
         repo, home = fx.repo, fx.home
-        git(repo, "init", "-q")
-        git(repo, "remote", "add", "origin", "https://user:token@example.com/owner/project.git")
+        git(repo, "remote", "add", "origin", "https://user:p@ss@example.com/owner/project.git?access_token=t#f")
         hooks = git(repo, "rev-parse", "--git-path", "hooks").strip()
         hooks = hooks if os.path.isabs(hooks) else os.path.join(repo, hooks)
         write(os.path.join(hooks, "pre-push"), "#!/bin/sh\n", mode=0o755)
@@ -226,7 +247,7 @@ class SurveyWhole(unittest.TestCase):
             skill_call("grilling", "toolu_1", stamp="2026-10-01T08:00:00Z"), typed_skill("tdd:red-green")))
         os.utime(path, (FIXED_MTIME, FIXED_MTIME))
 
-        root = os.path.abspath(repo)
+        root = git(repo, "rev-parse", "--show-toplevel").strip()
         expected = {
             "repo": {
                 "root": root,
@@ -256,11 +277,72 @@ class SurveyWhole(unittest.TestCase):
         }
         self.assertEqual(fx.survey(), expected)
 
-    def test_survey_of_bare_folder(self):
+    def test_survey_of_empty_repo(self):
         fx = Fixture(self)
         repo = fx.survey()["repo"]
         self.assertIsNone(repo["remote"])
         self.assertEqual((repo["git_hooks"], repo["licence_file"], repo["precommit_config"]), ([], False, False))
+
+    def test_survey_outside_git_exits_2_with_empty_stdout(self):
+        fx = Fixture(self)
+        done = fx.run(repo=fx.home)
+        self.assertEqual(done.returncode, 2)
+        self.assertEqual(done.stdout, "")
+        self.assertEqual(len(done.stderr.strip().splitlines()), 1)
+
+    def test_survey_of_subfolder_uses_git_top_level(self):
+        fx = Fixture(self)
+        git(fx.repo, "remote", "add", "origin", "https://example.com/o/r.git")
+        write(os.path.join(fx.repo, "CLAUDE.md"), "x\n")
+        top = git(fx.repo, "rev-parse", "--show-toplevel").strip()
+        fx.transcript(project_key(top), "a.jsonl", jsonl(typed_skill("top")))
+        sub = os.path.join(fx.repo, "sub")
+        os.makedirs(sub)
+        fx.transcript(project_key(os.path.abspath(sub)), "b.jsonl", jsonl(typed_skill("sub")))
+        result = fx.survey(repo=sub)
+        self.assertEqual(result["repo"]["root"], top)
+        self.assertEqual(result["repo"]["instruction_files"], ["CLAUDE.md"])
+        self.assertEqual(result["usage"]["skills"], {"top": 1})
+
+    def test_survey_through_symlink_finds_both_keys(self):
+        fx = Fixture(self)
+        link = os.path.join(fx.base, "link")
+        os.symlink(fx.repo, link)
+        fx.transcript(project_key(os.path.abspath(link)), "a.jsonl", jsonl(typed_skill("via-link")))
+        real = git(fx.repo, "rev-parse", "--show-toplevel").strip()
+        fx.transcript(project_key(real), "b.jsonl", jsonl(typed_skill("via-real")))
+        usage = fx.survey(repo=link)["usage"]
+        self.assertEqual(usage["skills"], {"via-link": 1, "via-real": 1})
+
+    def test_remote_credentials_are_stripped(self):
+        cases = {
+            "https://user:p@ss@example.com/o/r.git": "https://example.com/o/r.git",
+            "https://example.com/o/r.git?access_token=abc#frag": "https://example.com/o/r.git",
+            "ssh://git@example.com/o/r.git": "ssh://example.com/o/r.git",
+            "git@example.com:o/r.git": "git@example.com:o/r.git",
+        }
+        for url, want in cases.items():
+            with self.subTest(url=url):
+                fx = Fixture(self)
+                git(fx.repo, "remote", "add", "origin", url)
+                self.assertEqual(fx.survey()["repo"]["remote"], want)
+
+    def test_licence_and_workflow_names(self):
+        fx = Fixture(self)
+        write(os.path.join(fx.repo, "LICENSE-MIT"), "")
+        for name in ("ci.yml", "lint.yaml", "README.md", "notes.txt"):
+            write(os.path.join(fx.repo, ".github", "workflows", name), "")
+        repo = fx.survey()["repo"]
+        self.assertTrue(repo["licence_file"])
+        self.assertEqual(repo["workflows"], ["ci.yml", "lint.yaml"])
+
+    def test_claude_config_dir_is_the_default_home(self):
+        fx = Fixture(self)
+        fx.transcript(fx.key, "a.jsonl", jsonl(typed_skill("from-env")))
+        env = dict(os.environ, CLAUDE_CONFIG_DIR=fx.home)
+        done = fx.run(env=env, home=False)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(json.loads(done.stdout)["usage"]["skills"], {"from-env": 1})
 
 
 if __name__ == "__main__":
