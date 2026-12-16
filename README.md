@@ -134,9 +134,8 @@ It does nothing until you authorise it. Quick start:
 ```
 
 The last line is the typed setup: it shows the exact text it would add to your
-instructions and writes it only after you say yes. What it changes, the three
-modes, the rule word for word, the safety model and the tests are in
-[the plugin's manual](decision-velocity/README.md).
+instructions and writes it only after you say yes. What it changes, the modes
+and the safety model are in [the plugin's manual](decision-velocity/README.md).
 
 ## Why some skills are typed and the others fire on their own
 
@@ -183,10 +182,8 @@ where it breaks are the most useful thing you can send.
 `delegation-brief-builder` has been in use since February 2026 and was previously
 published as a standalone `.skill` download.
 
-`decision-velocity` is new. Its scenario test passes, and its setup states and
-setup skill pass their tests in sandbox repos, but it has not yet been used
-across real projects. Expect the door phrases to keep moving once it meets real
-work. Its limits are listed in [its manual](decision-velocity/README.md#status-and-limits).
+`decision-velocity` is new. Its scenario test passes, but it has not yet been used
+across many projects. Expect the wording to keep moving once it meets real work.
 
 ## License
 
