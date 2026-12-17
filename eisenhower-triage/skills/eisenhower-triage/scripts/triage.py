@@ -181,7 +181,8 @@ def collect(repo: str, today: str) -> dict:
     base = "repos/" + repo
     info = gh_get(base)
     milestones = [{"number": m["number"], "title": m["title"], "description": m.get("description") or "",
-                   "due_on": m.get("due_on"), "state": m["state"]}
+                   "due_on": m.get("due_on"), "state": m["state"],
+                   "open_issues": m.get("open_issues", 0), "closed_issues": m.get("closed_issues", 0)}
                   for m in get_all(base + "/milestones?state=all")]
     labels = [{"name": l["name"], "color": l.get("color"), "description": l.get("description") or ""}
               for l in get_all(base + "/labels")]
@@ -254,8 +255,9 @@ def print_overview(data: dict) -> None:
         data["repo"], "yes" if data["push"] else "no", "yes" if data["private"] else "no"))
     print("labels: " + ", ".join(clean(l["name"]) for l in data["labels"]))
     for m in data["milestones"]:
-        print("milestone %d: %s (%s, due %s)" % (m["number"], clean(m["title"]), m["state"],
-                                                 (m["due_on"] or "none")[:10]))
+        print("milestone %d: %s (%s, due %s, %d open and %d closed issues)" % (
+            m["number"], clean(m["title"]), m["state"], (m["due_on"] or "none")[:10], m["open_issues"],
+            m["closed_issues"]))
     for i in data["issues"]:
         print("#%d\t%s\t%s\t%s\t%s" % (i["number"], i["triage_state"], clean(", ".join(i["labels"])),
                                        clean(i["milestone"] or "-"), clean(i["title"])))
@@ -610,6 +612,12 @@ def readable(text) -> str:
     return clean(text).strip().replace("<", "&lt;").replace(">", "&gt;")
 
 
+def named(scale: str, label: str) -> str:
+    """The label as it reads in the comment; a short code such as "S" or "P1" gets its scale in front."""
+    text = readable(label)
+    return text if re.search(r"[^\W\d_]{3}", text) else "%s: %s" % (scale, text)
+
+
 def visible_text(rating: dict, labels: list, date: str) -> str:
     """The readable part of the triage comment; rating has every key of RATING_KEYS."""
     r = rating
@@ -617,9 +625,9 @@ def visible_text(rating: dict, labels: list, date: str) -> str:
     urgency.append("due " + r["due"] if r["due"] else "")
     urgency.append("costs %s a week" % readable(r["weekly_cost"]) if has_cost(r["weekly_cost"]) else "")
     lines = [TRIAGE_START + "%s: %s**" % (date, dict(ROWS)[quadrant(r["importance"], r["urgency"])]), "",
-             "- Importance: %s · %s" % (readable(labels[0]), readable(r["importance_why"])),
-             "- Urgency: " + " · ".join(p for p in urgency if p),
-             "- Size: " + readable(labels[2]),
+             "- %s · %s" % (named("Importance", labels[0]), readable(r["importance_why"])),
+             "- " + " · ".join(p for p in [named("Urgency", labels[1])] + urgency[1:] if p),
+             "- " + named("Size", labels[2]),
              "- Waiting for: " + readable(r["waiting_for"]) if r["who"] == "waiting" else "- Who: " + readable(r["who"])]
     if r["recheck"]:
         lines.append("- Recheck on: " + r["recheck"])
@@ -764,6 +772,20 @@ def render(plan: dict) -> str:
         out += ["", "Milestones to close:"] + ["- close milestone %d %s" % (m["number"], show(m["title"]))
                                                for m in plan["close"]]
     return "\n".join(out)
+
+
+def summary(plan: dict) -> str:
+    """One line of counts for the user; not part of the hashed list, which already names everything."""
+    def count(n, what):
+        return "%d %s" % (n, what % ("" if n == 1 else "s")) if n else ""
+    changed = plan["issues"]
+    detail = ["%d %s" % (len([c for c in changed if test(c)]), word) for test, word in (
+        (lambda c: c["add"] or c["remove"], "labelled"), (lambda c: c["milestone"], "moved"),
+        (lambda c: c["comment"], "commented"), (lambda c: c["close"], "closed")) if any(test(c) for c in changed)]
+    parts = [count(len(plan["labels"]), "label%s created"), count(len(plan["create"]), "milestone%s created"),
+             count(len(plan["update"]), "milestone%s updated"), count(len(plan["close"]), "milestone%s closed"),
+             count(len(changed), "issue%s changed") + (" (%s)" % ", ".join(d for d in detail if d) if changed else "")]
+    return "Summary: " + ", ".join(p for p in parts if p)
 
 
 def list_id(text: str) -> str:
@@ -970,7 +992,8 @@ def apply(args) -> None:
         if not issues["push"]:
             print("\nNo push access to %s: this list cannot be applied." % issues["repo"])
         elif not is_empty(plan):
-            print("\nChange list id: " + run_id)
+            print("\n" + summary(plan))
+            print("Change list id: " + run_id)
         return
     if not issues["push"]:
         print("Refused: no push access to %s. Nothing was written." % issues["repo"])

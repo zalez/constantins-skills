@@ -173,8 +173,13 @@ class Fetch(FakeGitHub, unittest.TestCase):
         one = issue(1, labels=["bug"], milestone={"number": 1, "title": "M1 · First"})
         two = issue(2, milestone={"number": 3, "title": "Used"})
         three = issue(3, milestone={"number": 1, "title": "M1 · First"})
-        out = self.run_fetch([one, two, three], {3: [triage_comment(30, three)]}, push=False,
+        done = dict(issue(4, milestone={"number": 1, "title": "M1 · First"}), state="closed")
+        out = self.run_fetch([one, two, three, done], {3: [triage_comment(30, three)]}, push=False,
                              milestones=[mile, old, used], labels=["bug", "importance: high"])
+        self.assertIn("milestone 1: M1 · First (open, due 2026-12-31, 2 open and 1 closed issues)", out)
+        self.assertIn("milestone 2: Old (closed, due none, 0 open and 0 closed issues)", out)
+        stored = self.stored("issues.json")["milestones"][0]
+        self.assertEqual((stored["open_issues"], stored["closed_issues"]), (2, 1))
         for expected in ("bug", "importance: high", "M1 · First", "Old", "Used", "push access: no"):
             self.assertIn(expected, out)
         self.assertIn("#1\tnew\tbug\tM1 · First\tTitle", out)
@@ -591,8 +596,8 @@ class Show(unittest.TestCase):
                      "`@bob``", "``@bob`", "``@bob```", "```@bob``", "`a`` @bob", "@b0b"):
             with self.subTest(text):
                 self.assertTrue(triage.mentions(text), text)
-        for text in ("user@example.org", "`@a` fine", "``@a``", "```@a```", "`` `@a` ``", "``@a`` and `x`", "`a`` @b ``c`",
-                     "@ü", "@-x", "@_x", "no mention", None):
+        for text in ("user@example.org", "`@a` fine", "``@a``", "```@a```", "`` `@a` ``", "``@a`` and `x`",
+                     "`a`` @b ``c`", "@ü", "@-x", "@_x", "no mention", None):
             with self.subTest(text):
                 self.assertFalse(triage.mentions(text), text)
 
@@ -778,6 +783,17 @@ class Apply(FakeGitHub, unittest.TestCase):
         self.assertNotIn('"bug"', out)
         self.assertNotIn('"help wanted"', out)
 
+    def test_summary_above_the_id(self):
+        self.scenario()
+        out, good = self.listing()
+        lines = out.rstrip("\n").splitlines()
+        self.assertEqual(lines[-1], "Change list id: " + good)
+        self.assertEqual(lines[-2], "Summary: 3 labels created, 1 milestone created, 1 milestone updated, "
+                                    "1 milestone closed, 4 issues changed (4 labelled, 1 moved, 4 commented, "
+                                    "1 closed)")
+        issues, ratings = self.stored("issues.json"), self.stored("ratings.json")
+        self.assertNotIn("Summary", triage.render(triage.build_plan(issues, ratings)))
+
     def test_wrong_id_writes_nothing(self):
         self.scenario()
         _, good = self.listing()
@@ -908,13 +924,16 @@ class Apply(FakeGitHub, unittest.TestCase):
                                    ["importance: medium", "urgency: high", "size: S"], "2026-12-17")
         self.assertEqual(body.splitlines(), [
             "**Triage 2026-12-17: Now**", "",
-            "- Importance: importance: medium · core",
-            "- Urgency: urgency: high · no date · due 2026-12-24",
-            "- Size: size: S",
+            "- importance: medium · core",
+            "- urgency: high · no date · due 2026-12-24",
+            "- size: S",
             "- Waiting for: legal",
             "- Recheck on: 2027-01-05",
             "- Verdict: keep · demo"])
         self.assertIn("\n      **Triage 2026-12-17: Now**\n", out)  # issue 2, shown indented
+        short = triage.visible_text(dict(RATING, verdict=None), ["P1", "wichtig:hoch", "S"], "2026-12-17")
+        self.assertEqual(short.splitlines()[2:5], ["- Importance: P1 · core", "- wichtig:hoch · no date",
+                                                   "- Size: S"])
 
     def meanwhile(self, change):
         """The listing, then someone else changes GitHub, then the yes."""

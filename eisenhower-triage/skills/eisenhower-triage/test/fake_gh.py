@@ -67,6 +67,13 @@ def bump(state, item):
     item["updated_at"] = "2026-12-17T13:%02d:%02dZ" % divmod(state["clock"], 60)
 
 
+def with_counts(state, mile):
+    """Like GitHub: a milestone carries its open and closed issue counts."""
+    inside = [i for i in state["issues"] if (i.get("milestone") or {}).get("number") == mile["number"]]
+    return dict(mile, open_issues=len([i for i in inside if i.get("state", "open") == "open"]),
+                closed_issues=len([i for i in inside if i.get("state", "open") == "closed"]))
+
+
 def find_issue(state, number):
     item = next((i for i in state["issues"] if i["number"] == int(number)), None)
     if item is None:
@@ -89,7 +96,7 @@ def read_route(state, path, query):
     if path == prefix + "/labels":
         return paged(state["labels"], query)
     if path == prefix + "/milestones":
-        return paged(by_state(state["milestones"], query, "open"), query)
+        return paged([with_counts(state, m) for m in by_state(state["milestones"], query, "open")], query)
     if path == prefix + "/issues":
         return paged([serve_issue(state, i) for i in by_state(state["issues"], query, "open")], query)
     found = re.fullmatch(re.escape(prefix) + r"/milestones/([0-9]+)", path)
@@ -97,8 +104,7 @@ def read_route(state, path, query):
         mile = next((m for m in state["milestones"] if m["number"] == int(found.group(1))), None)
         if mile is None:
             raise GitHubError(404, "Not Found")
-        return dict(mile, open_issues=len([i for i in state["issues"] if i.get("state", "open") == "open"
-                                           and (i.get("milestone") or {}).get("number") == mile["number"]]))
+        return with_counts(state, mile)
     found = re.fullmatch(re.escape(prefix) + r"/issues/([0-9]+)", path)
     if found:
         return serve_issue(state, find_issue(state, found.group(1)))
