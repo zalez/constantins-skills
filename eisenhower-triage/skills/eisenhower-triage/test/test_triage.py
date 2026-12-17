@@ -305,6 +305,7 @@ class Show(unittest.TestCase):
         self.issues = {}
         self.rated = {}
         self.scheme = json.loads(json.dumps(SCHEME))
+        self.hidden = set()  # milestone numbers GitHub does not know
         self.milestones = [stage("M1 · First", 1), stage("M2 · Second", 2), stage("Code Health", 3)]
 
     def add(self, number, title="Title", milestone=None, marker=None, **rating):
@@ -315,7 +316,7 @@ class Show(unittest.TestCase):
     def files(self):
         issues = {"repo": "o/n", "date": TODAY, "milestones": [
             {"number": m["number"], "title": m["title"], "state": "open"} for m in self.milestones
-            if m["number"]], "issues": [self.issues[n] for n in sorted(self.issues)]}
+            if m["number"] and m["number"] not in self.hidden], "issues": [self.issues[n] for n in sorted(self.issues)]}
         ratings = {"repo": "o/n", "scheme": self.scheme, "milestones": self.milestones, "ratings": self.rated}
         return issues, ratings
 
@@ -514,11 +515,100 @@ class Show(unittest.TestCase):
         self.assertIn("a \\| b c", row)
         self.assertIn("a | b c", self.show("matrix"))
 
+    def expect(self, name, change, keyword, number=""):
+        with self.subTest(name):
+            self.setUp()
+            self.add(1, milestone="M1 · First")
+            change(self)
+            found = [e for e in self.errors() if keyword in e and number in e]
+            self.assertTrue(found, (keyword, self.errors()))
+
+    def test_optional_keys_may_be_missing(self):
+        self.add(1, milestone="M1 · First")
+        self.add(2, importance="low", urgency="low")
+        for key in ("waiting_for", "due", "weekly_cost", "recheck", "verdict", "verdict_why", "reopen_when",
+                    "milestone"):
+            del self.rated["1"][key]
+        del self.rated["2"]["verdict"]
+        self.assertEqual([e for e in self.errors() if "#1" in e], [])
+        self.rated["2"].update(importance="high")
+        out = self.show()
+        self.assertEqual(self.code, 0, out)
+        self.assertEqual(self.show("map").count("#1 "), 1)
+
+    def test_both_reasons_are_required(self):
+        for key in ("importance_why", "urgency_why"):
+            for value in ("missing", None, "", "  "):
+                self.setUp()
+                self.add(1)
+                if value == "missing":
+                    del self.rated["1"][key]
+                else:
+                    self.rated["1"][key] = value
+                self.assertTrue([e for e in self.errors() if key in e], (key, value))
+
+    def test_moved_ignores_a_stored_quadrant_that_is_not_a_name(self):
+        for bad in (5, ["now"], {"a": 1}, "later"):
+            self.setUp()
+            self.add(1, marker=dict(RATING, quadrant=bad, labels=[], content="x", seen=0))
+            out = self.show()
+            self.assertEqual(self.code, 0, (bad, self.stderr))
+            self.assertNotIn("## Moved", out)
+        self.assertFalse(triage.well_formed(dict(RATING, quadrant=5, labels=[], content="x", seen=0)))
+
+    def test_mentions(self):
+        for text in ("`x`@bob", "a`x`@bob", "see .@bob", "/@bob", "@bob", "(@bob)", "a `b` c @d"):
+            with self.subTest(text):
+                self.assertTrue(triage.mentions(text), text)
+        for text in ("user@example.org", "`@a` fine", "``@a``", "no mention", None):
+            with self.subTest(text):
+                self.assertFalse(triage.mentions(text), text)
+
+    def test_validate_scheme_and_milestones(self):
+        e = self.expect
+        e("duplicate titles", lambda s: s.milestones.append(stage("M1 · First")), "duplicate")
+        e("scale not an object", lambda s: s.scheme.update(urgency=["high"]), "scheme")
+        e("scale missing", lambda s: s.scheme.pop("size"), "scheme")
+        e("empty label", lambda s: s.scheme["size"].update(S=""), "scheme")
+        e("label not text", lambda s: s.scheme["size"].update(S=3), "scheme")
+        e("unknown level key", lambda s: s.scheme["size"].update(HUGE="size: huge"), "scheme")
+        e("label twice", lambda s: s.scheme["size"].update(S="importance: high"), "twice")
+        e("replaces not a list", lambda s: s.scheme.update(replaces="P0"), "replaces")
+        e("replaces not text", lambda s: s.scheme.update(replaces=[1]), "replaces")
+        e("replaces a used label", lambda s: s.scheme.update(replaces=["size: S"]), "replaces")
+        e("number not an int", lambda s: s.milestones[0].update(number="1"), "number")
+        e("number is a bool", lambda s: s.milestones[0].update(number=True), "number")
+        e("number unknown to GitHub", lambda s: (s.milestones.append(stage("X", 99)), s.hidden.add(99)), "number")
+        e("duplicate number", lambda s: s.milestones.append(stage("Y", 1)), "number")
+        e("close not a bool", lambda s: s.milestones[0].update(close="yes"), "close")
+        e("description not text", lambda s: s.milestones[0].update(description=5), "description")
+
+    def test_weekly_cost(self):
+        for bad in (float("nan"), float("inf"), -1, -0.5):
+            self.setUp()
+            self.add(1, urgency="high", weekly_cost=bad, due="2026-12-20")
+            self.assertTrue([e for e in self.errors() if "weekly_cost" in e], bad)
+        for nothing in (0, "", "  ", 0.0):
+            self.setUp()
+            self.add(1, urgency="high", weekly_cost=nothing)
+            self.assertTrue([e for e in self.errors() if "urgent" in e], nothing)
+        self.setUp()
+        self.add(1, urgency="high", weekly_cost="two\nhours")
+        self.assertEqual(self.errors(), [])
+        now = self.section(self.show(), "Now")
+        self.assertEqual(len(now), 1)
+        self.assertIn("two hours", now[0])
+
 
 class OrderMilestones(unittest.TestCase):
     def titles(self, *items):
         stages, themes = triage.order_milestones([stage(t, **x) for t, x in items])
         return [m["title"] for m in stages], [m["title"] for m in themes]
+
+    def test_all_number_parts_count(self):
+        titles = ["M2", "M1.10", "M1.2", "M1", "M1.1 · x"]
+        self.assertEqual(self.titles(*[(t, {}) for t in titles])[0],
+                         ["M1", "M1.1 · x", "M1.2", "M1.10", "M2"])
 
     def test_order_milestones(self):
         self.assertEqual(self.titles(("M10", {}), ("M2", {}), ("M1", {})), (["M1", "M2", "M10"], []))

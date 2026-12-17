@@ -16,6 +16,7 @@ import argparse
 import datetime
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -25,6 +26,7 @@ TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 LEVELS = ("high", "medium", "low")
 MARKER = re.compile(r"<!-- eisenhower-triage:v1 (\{.*?\}) -->", re.DOTALL)
 DATE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+QUADRANTS = ("now", "plan", "quick", "neither")
 STORED_ONLY = ("quadrant", "labels", "content", "seen")  # in the comment, not in a rating
 PAGE = 100
 
@@ -110,6 +112,7 @@ def well_formed(marker: dict) -> bool:
     return (isinstance(marker.get("content"), str)
             and isinstance(marker.get("seen"), int) and not isinstance(marker["seen"], bool)
             and isinstance(marker.get("labels"), list) and all(is_text(n, False) for n in marker["labels"])
+            and (marker.get("quadrant") is None or marker["quadrant"] in QUADRANTS)
             and marker.get("importance") in LEVELS and marker.get("urgency") in LEVELS
             and all(is_text(marker.get(k)) for k in (
                 "importance_why", "urgency_why", "size", "who", "waiting_for", "due", "verdict",
@@ -226,10 +229,16 @@ WHO = ("agent", "owner", "waiting")
 VERDICTS = ("close", "keep")
 TEXT_FIELDS = ("importance_why", "urgency_why", "waiting_for", "verdict_why", "reopen_when")
 CODE_SPAN = re.compile(r"(`+).+?\1", re.DOTALL)
-MENTION = re.compile(r"(?<![\w@/.])@\w")
-STAGE_NUMBER = re.compile(r"^M?(\d+)(?=$|[\s·:.])")
+MENTION = re.compile(r"(?<![\w@])@\w")
+STAGE_NUMBER = re.compile(r"^M?(\d+(?:\.\d+)*)(?=$|[\s·:.])")
 STAGE_LETTER = re.compile(r"^([A-Za-z])\s*[·:.]")
 ROWS = (("now", "Now"), ("plan", "Planned"), ("quick", "Quick"), ("neither", "Neither"))
+OPTIONAL = ("waiting_for", "due", "weekly_cost", "recheck", "verdict", "verdict_why", "reopen_when", "milestone")
+
+
+def has_cost(cost) -> bool:
+    """A named cost per week: a positive number or some text. Zero and blank text prove nothing."""
+    return (math.isfinite(cost) and cost > 0) if is_count(cost) else bool(is_text(cost, False) and cost.strip())
 
 
 def is_date(value) -> bool:
@@ -242,14 +251,14 @@ def is_date(value) -> bool:
 
 def mentions(text) -> bool:
     """An @name outside a code span would notify a person when the text reaches GitHub."""
-    return isinstance(text, str) and bool(MENTION.search(CODE_SPAN.sub("", text)))
+    return isinstance(text, str) and bool(MENTION.search(CODE_SPAN.sub(" ", text)))
 
 
 def sequence_key(title: str):
-    """(0, number) for M1 / 1 · / 2:, (1, letter) for A ·, else None."""
+    """(0, (1, 2)) for M1.2 / 1 · / 2:, (1, letter) for A ·, else None."""
     number, letter = STAGE_NUMBER.match(title), STAGE_LETTER.match(title)
     if number:
-        return (0, int(number.group(1)))
+        return (0, tuple(int(n) for n in number.group(1).split(".")))
     return (1, letter.group(1).upper()) if letter else None
 
 
@@ -259,7 +268,8 @@ def order_milestones(milestones: list) -> tuple:
     Milestones marked close are left out; themes keep their order."""
     open_ones = [m for m in milestones if not m.get("close")]
     stages = [m for m in open_ones if m.get("due") or sequence_key(m["title"])]
-    themes = [m for m in open_ones if m not in stages]
+    chosen = {id(m) for m in stages}
+    themes = [m for m in open_ones if id(m) not in chosen]
     if all(sequence_key(m["title"]) for m in stages):
         stages.sort(key=lambda m: sequence_key(m["title"]))
     else:
@@ -287,13 +297,7 @@ def validate(issues: dict, ratings: dict) -> list:
     if not (isinstance(scheme, dict) and isinstance(mile, list) and isinstance(rated, dict)
             and isinstance(issues, dict) and isinstance(issues.get("issues"), list)):
         return ["ratings.json needs scheme (an object), milestones (a list) and ratings (an object)"]
-    errors = []
-    for m in mile:
-        name = m.get("title") if isinstance(m, dict) else None
-        if not (isinstance(m, dict) and isinstance(name, str) and (m.get("due") is None or is_date(m["due"]))):
-            errors.append("milestone %r needs a title and a due date as YYYY-MM-DD or null" % (m,))
-        elif any(mentions(m.get(k)) for k in ("title", "description")):
-            errors.append("milestone %s: no @name outside a code span" % name)
+    errors = scheme_errors(scheme) + milestone_errors(mile, issues)
     mile = [m for m in mile if isinstance(m, dict) and isinstance(m.get("title"), str)]
     ratings = dict(ratings, milestones=mile)
     open_numbers = {str(i["number"]) for i in issues["issues"]}
@@ -301,6 +305,49 @@ def validate(issues: dict, ratings: dict) -> list:
     errors += ["#%s: rating for no open issue" % n for n in rated if n not in open_numbers]
     for number in (n for n in rated if n in open_numbers):
         errors += ["#%s: %s" % (number, e) for e in rating_errors(rated[number], scheme, ratings, issues)]
+    return errors
+
+
+def scheme_errors(scheme: dict) -> list:
+    errors, seen = [], []
+    for scale, known in (("importance", LEVELS), ("urgency", LEVELS), ("size", SIZES)):
+        labels = scheme.get(scale)
+        if not isinstance(labels, dict) or any(k not in known for k in labels) or not all(
+                isinstance(v, str) and v.strip() for v in labels.values()):
+            errors.append("scheme.%s must map levels (%s) to non-empty label names" % (scale, ", ".join(known)))
+        else:
+            seen += labels.values()
+    errors += ["scheme uses the label %r twice" % n for n in sorted({n for n in seen if seen.count(n) > 1})]
+    replaces = scheme.get("replaces", [])
+    if not isinstance(replaces, list) or not all(isinstance(n, str) for n in replaces):
+        errors.append("scheme.replaces must be a list of label names")
+    else:
+        errors += ["scheme.replaces names %r, which the scheme itself uses" % n for n in replaces if n in seen]
+    return errors
+
+
+def milestone_errors(mile: list, issues: dict) -> list:
+    errors, titles, numbers = [], [], []
+    github = {m.get("number") for m in issues.get("milestones", []) if isinstance(m, dict)}
+    for m in mile:
+        name = m.get("title") if isinstance(m, dict) else None
+        if not (isinstance(m, dict) and isinstance(name, str) and (m.get("due") is None or is_date(m["due"]))):
+            errors.append("milestone %r needs a title and a due date as YYYY-MM-DD or null" % (m,))
+            continue
+        titles.append(name)
+        number = m.get("number")
+        if number is not None:
+            numbers.append(number)
+        if number is not None and (not isinstance(number, int) or isinstance(number, bool) or number not in github):
+            errors.append("milestone %s: number %r is not null or a milestone GitHub knows" % (name, number))
+        if not isinstance(m.get("close", False), bool):
+            errors.append("milestone %s: close must be true or false" % name)
+        if not is_text(m.get("description")):
+            errors.append("milestone %s: description must be text or null" % name)
+        elif any(mentions(m.get(k)) for k in ("title", "description")):
+            errors.append("milestone %s: no @name outside a code span" % name)
+    errors += ["duplicate milestone title %r" % t for t in sorted({t for t in titles if titles.count(t) > 1})]
+    errors += ["duplicate milestone number %r" % n for n in sorted({n for n in numbers if numbers.count(n) > 1}, key=str)]
     return errors
 
 
@@ -318,6 +365,9 @@ def rating_errors(rating, scheme: dict, ratings: dict, issues: dict) -> list:
             errors.append("scheme has no %s level %s" % (scale, value))
         else:
             levels[scale] = value
+    for key in ("importance_why", "urgency_why"):
+        if not (isinstance(rating.get(key), str) and rating[key].strip()):
+            errors.append("%s is required and must say something" % key)
     for key in TEXT_FIELDS:
         if not is_text(rating.get(key)):
             errors.append("%s must be text or null" % key)
@@ -329,7 +379,9 @@ def rating_errors(rating, scheme: dict, ratings: dict, issues: dict) -> list:
     cost = rating.get("weekly_cost")
     if not (cost is None or is_count(cost) or is_text(cost, False)):
         errors.append("weekly_cost must be a number, text or null")
-    if rating.get("urgency") == "high" and not (rating.get("due") or cost):
+    elif is_count(cost) and not (math.isfinite(cost) and cost >= 0):
+        errors.append("weekly_cost must not be negative, NaN or infinite")
+    if rating.get("urgency") == "high" and not (rating.get("due") or has_cost(cost)):
         errors.append("urgent needs a due date or a weekly_cost")
     if rating.get("who") not in WHO:
         errors.append("who is agent, owner or waiting, not %r" % (rating.get("who"),))
@@ -366,7 +418,7 @@ def place(issues: dict, ratings: dict) -> list:
     position = {id(m): i for i, m in enumerate(stages + themes)}
     items = []
     for raw in issues["issues"]:
-        rating = ratings["ratings"][str(raw["number"])]
+        rating = dict(dict.fromkeys(OPTIONAL), **ratings["ratings"][str(raw["number"])])  # missing means null
         found = resolve_milestone(rating["milestone"], ratings, issues) if rating["milestone"] else None
         where = position[id(found)] if found else len(position)
         key = (LEVELS.index(rating["importance"]), LEVELS.index(rating["urgency"]), where,
@@ -384,7 +436,7 @@ def line(item: dict, now=False) -> str:
              clean(r["importance_why"] or "")]
     if now:
         parts.append("due " + r["due"] if r["due"] else "")
-        parts.append("costs %s a week" % r["weekly_cost"] if r["weekly_cost"] else "")
+        parts.append("costs %s a week" % clean(r["weekly_cost"]) if has_cost(r["weekly_cost"]) else "")
     if r["verdict"]:
         parts.append("%s: %s" % (r["verdict"], clean(r["verdict_why"])))
         parts.append("reopen when: " + clean(r["reopen_when"]) if r["reopen_when"] else "")
@@ -395,7 +447,7 @@ def moved(items: list) -> list:
     lines = []
     for item in items:
         old = (item["marker"] or {}).get("quadrant")
-        if item["marker"] and well_formed(item["marker"]) and old in dict(ROWS) and old != item["quadrant"]:
+        if item["marker"] and well_formed(item["marker"]) and old is not None and old != item["quadrant"]:
             lines.append("- #%d %s: %s to %s" % (item["number"], clean(item["title"]), old, item["quadrant"]))
     return lines
 
@@ -403,8 +455,9 @@ def moved(items: list) -> list:
 def render_matrix(items: list) -> list:
     plan = [i for i in items if i["quadrant"] == "plan"]
     nxt = [i for i in plan if i["rating"]["who"] != "waiting"][:NEXT_MAX]
+    chosen = {i["number"] for i in nxt}
     groups = [("Now", [i for i in items if i["quadrant"] == "now"], True), ("Next", nxt, False),
-              ("Planned", [i for i in plan if i not in nxt], False),
+              ("Planned", [i for i in plan if i["number"] not in chosen], False),
               ("Quick", [i for i in items if i["quadrant"] == "quick"], False),
               ("Neither", [i for i in items if i["quadrant"] == "neither"], False)]
     out = []
