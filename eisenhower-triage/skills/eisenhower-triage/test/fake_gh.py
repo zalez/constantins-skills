@@ -8,7 +8,7 @@ Use it as an executable named `gh` on PATH. Environment:
 Fixture: {"repo": "o/n", "private": false, "push": true, "labels": [...], "milestones": [...],
           "issues": [...], "comments": {"<issue number>": [...]}}
 Supported: gh api [-X METHOD] [--input -] PATH, with GET routes for the repo, labels, milestones
-(state=all), issues (state=open, pull requests included, like GitHub) and issue comments, all paged
+(state, default open), issues (state, default open, pull requests included, like GitHub) and issue comments, all paged
 by per_page and page.
 """
 import json
@@ -24,6 +24,12 @@ def paged(items, query):
     return items[(page - 1) * size: page * size]
 
 
+def by_state(items, query, default):
+    """Like GitHub: ?state=open|closed|all, and a default that differs per endpoint."""
+    wanted = query.get("state", [default])[0]
+    return [i for i in items if wanted == "all" or i.get("state", "open") == wanted]
+
+
 def route(state, method, path, query):
     prefix = "repos/" + state["repo"]
     if method != "GET":
@@ -34,10 +40,10 @@ def route(state, method, path, query):
     if path == prefix + "/labels":
         return paged(state["labels"], query)
     if path == prefix + "/milestones":
-        return paged(state["milestones"], query)
+        return paged(by_state(state["milestones"], query, "open"), query)
     if path == prefix + "/issues":
         issues = [dict(i, comments=len(state["comments"].get(str(i["number"]), [])))
-                  for i in state["issues"] if i.get("state", "open") == "open"]
+                  for i in by_state(state["issues"], query, "open")]
         return paged(issues, query)
     found = re.fullmatch(re.escape(prefix) + r"/issues/([0-9]+)/comments", path)
     if found:

@@ -27,8 +27,9 @@ def issue(number, title="Title", body="Body", labels=SET_LABELS, milestone=None)
 
 
 def triage_comment(comment_id, issue_, assoc="OWNER", seen=0, **extra):
-    data = dict(RATING, quadrant="plan", labels=list(SET_LABELS),
-                content=triage.content_hash(issue_["title"], issue_["body"]), seen=seen, **extra)
+    data = dict(RATING, quadrant="plan", labels=list(SET_LABELS), seen=seen,
+                content=triage.content_hash(issue_["title"], issue_["body"]))
+    data.update(extra)
     return {"id": comment_id, "user": {"login": "maintainer"}, "author_association": assoc,
             "body": "Triage\n\n" + triage.write_marker(data)}
 
@@ -52,16 +53,22 @@ class Fetch(unittest.TestCase):
         self.log = os.path.join(self.tmp, "log.jsonl")
         self.out = os.path.join(self.tmp, "out")
 
-    def run_fetch(self, issues, comments=None, push=True, milestones=(), labels=()):
+    def write_state(self, issues, comments=None, push=True, milestones=(), labels=()):
         with open(self.state, "w") as handle:
             json.dump({"repo": "o/n", "private": False, "push": push, "issues": issues,
                        "comments": {str(k): v for k, v in (comments or {}).items()},
                        "milestones": list(milestones),
                        "labels": [{"name": n, "color": "ffffff", "description": ""} for n in labels]}, handle)
+
+    def run_cmd(self, repo="o/n", today=TODAY):
         env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"],
                    FAKE_GH_STATE=self.state, FAKE_GH_LOG=self.log)
-        done = subprocess.run([sys.executable, SCRIPT, "fetch", "--repo", "o/n", "--dir", self.out,
-                               "--today", TODAY], capture_output=True, env=env, check=False)
+        return subprocess.run([sys.executable, SCRIPT, "fetch", "--repo", repo, "--dir", self.out,
+                               "--today", today], capture_output=True, env=env, check=False)
+
+    def run_fetch(self, issues, comments=None, **kwargs):
+        self.write_state(issues, comments, **kwargs)
+        done = self.run_cmd()
         stdout = done.stdout.decode("utf-8")
         self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8")[-400:])
         self.lines = [line for line in stdout.splitlines() if line.startswith("#")]
@@ -188,6 +195,94 @@ class Fetch(unittest.TestCase):
         comment = triage_comment(10, one, milestone="Stale")
         self.run_fetch([one], {1: [comment]}, milestones=[{"number": 1, "title": "Now", "state": "open"}])
         self.assertEqual(self.stored("ratings.json")["ratings"]["1"]["milestone"], "Now")
+
+    def test_closed_issues_are_not_listed(self):
+        closed = dict(issue(2), state="closed")
+        self.run_fetch([issue(1), closed])
+        self.assertEqual(self.states(), {1: "new"})
+
+    def test_exactly_100_issues(self):
+        self.run_fetch([issue(n) for n in range(1, 101)])
+        self.assertEqual(len(self.lines), 100)
+
+    def test_failing_gh_exits_non_zero(self):
+        self.write_state([issue(1)])
+        done = self.run_cmd(repo="other/repo")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "issues.json")))
+
+    def test_impossible_date_refused(self):
+        self.write_state([issue(1)])
+        self.assertNotEqual(self.run_cmd(today="2026-13-45").returncode, 0)
+
+    def test_stranger_fake_next_to_real_marker(self):
+        one = issue(1)
+        self.run_fetch([one], {1: [triage_comment(10, one, importance="medium"),
+                                   triage_comment(11, one, assoc="NONE", importance="low")]})
+        self.assertEqual(self.states(), {1: "changed"})  # the stranger's comment is a newer comment
+        self.assertEqual(self.stored("issues.json")["issues"][0]["marker_comment_id"], 10)
+
+    def test_newest_of_two_trusted_markers_wins(self):
+        one = issue(1)
+        self.run_fetch([one], {1: [triage_comment(10, one, seen=0, importance="low"),
+                                   triage_comment(20, one, seen=10, importance="high")]})
+        self.assertEqual(self.states(), {1: "unchanged"})
+        self.assertEqual(self.stored("ratings.json")["ratings"]["1"]["importance"], "high")
+
+    def test_contributor_is_not_trusted(self):
+        one = issue(1)
+        self.run_fetch([one], {1: [triage_comment(10, one, assoc="CONTRIBUTOR")]})
+        self.assertEqual(self.states(), {1: "new"})
+
+    def test_wrong_shape_marker_means_changed(self):
+        broken = [{"labels": "importance: high"}, {"labels": [1]}, {"content": 5}, {"seen": True},
+                  {"seen": "9"}, {"recheck": 20261217}, {"recheck": "soon"}, {"importance": "urgent"},
+                  {"urgency": None}, {"why": None, "size": 3}, {"waiting_for": ["x"]}]
+        issues = [issue(n) for n in range(1, len(broken) + 1)]
+        comments = {i["number"]: [triage_comment(100 + i["number"], i, **extra)]
+                    for i, extra in zip(issues, broken)}
+        self.run_fetch(issues, comments)
+        self.assertEqual(set(self.states().values()), {"changed"})
+        self.assertEqual(self.stored("ratings.json")["ratings"], {})
+
+    def test_deeply_nested_marker_is_ignored(self):
+        deep = "[" * 100000 + "]" * 100000
+        self.assertIsNone(triage.read_marker("<!-- eisenhower-triage:v1 %s -->" % deep))
+        triage.read_marker('<!-- eisenhower-triage:v1 {"a": %s} -->' % deep)  # must not raise
+
+    def test_refetch_keeps_ratings_and_milestones(self):
+        one, two, three = issue(1), issue(2), issue(3)
+        self.run_fetch([one, two], {1: [triage_comment(10, one)]})
+        saved = self.stored("ratings.json")
+        saved["ratings"]["1"]["importance_why"] = "edited by hand"
+        saved["ratings"]["9"] = dict(saved["ratings"]["1"])  # an issue that is no longer open
+        saved["milestones"].append({"number": None, "title": "New", "description": "", "due": None,
+                                    "close": False})
+        saved["scheme"]["replaces"] = ["P1"]
+        with open(os.path.join(self.out, "ratings.json"), "w") as handle:
+            json.dump(saved, handle)
+        out = self.run_fetch([one, two, three], {1: [triage_comment(10, one)], 3: [triage_comment(30, three)]})
+        kept = self.stored("ratings.json")
+        self.assertEqual(sorted(kept["ratings"]), ["1", "3"])  # 9 dropped, 3 drafted, 2 is new
+        self.assertEqual(kept["ratings"]["1"]["importance_why"], "edited by hand")
+        self.assertEqual(kept["milestones"][-1]["title"], "New")
+        self.assertEqual(kept["scheme"]["replaces"], ["P1"])
+        self.assertEqual(len([l for l in out.splitlines() if "ratings.json" in l]), 1)
+
+    def test_refetch_for_another_repo_is_an_error(self):
+        self.run_fetch([issue(1)])
+        other = self.stored("ratings.json")
+        other["repo"] = "x/y"
+        with open(os.path.join(self.out, "ratings.json"), "w") as handle:
+            json.dump(other, handle)
+        done = self.run_cmd()
+        self.assertNotEqual(done.returncode, 0)
+        self.assertEqual(self.stored("ratings.json")["repo"], "x/y")
+
+    def test_milestones_include_closed_ones(self):
+        gone = {"number": 2, "title": "Done", "state": "closed"}
+        self.run_fetch([issue(1)], milestones=[gone])
+        self.assertEqual([m["title"] for m in self.stored("issues.json")["milestones"]], ["Done"])
 
 
 if __name__ == "__main__":

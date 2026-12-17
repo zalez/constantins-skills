@@ -56,7 +56,7 @@ def read_marker(body):
         return None
     try:
         data = json.loads(found.group(1))
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: absurdly deep nesting
         return None
     return data if isinstance(data, dict) else None
 
@@ -80,30 +80,56 @@ def get_all(path: str) -> list:
         page += 1
 
 
+def triage_data(comment: dict):
+    """The marker data if this is a triage comment (trusted author, readable marker), else None."""
+    return read_marker(comment["body"]) if comment["association"] in TRUSTED else None
+
+
 def trusted_marker(comments: list):
-    """(data, comment id) of the newest triage comment by a trusted author, else (None, None)."""
+    """(data, comment id) of the newest triage comment, else (None, None)."""
     best = (None, None)
     for comment in comments:
-        if comment["association"] in TRUSTED:
-            data = read_marker(comment["body"])
-            if data is not None and (best[1] is None or comment["id"] > best[1]):
-                best = (data, comment["id"])
+        data = triage_data(comment)
+        if data is not None and (best[1] is None or comment["id"] > best[1]):
+            best = (data, comment["id"])
     return best
+
+
+def is_text(value, allow_none=True) -> bool:
+    return isinstance(value, str) or (allow_none and value is None)
+
+
+def is_count(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def well_formed(marker: dict) -> bool:
+    """Wrong types in a stored marker (a comment can be edited) must never crash us."""
+    return (isinstance(marker.get("content"), str)
+            and isinstance(marker.get("seen"), int) and not isinstance(marker["seen"], bool)
+            and isinstance(marker.get("labels"), list) and all(is_text(n, False) for n in marker["labels"])
+            and marker.get("importance") in LEVELS and marker.get("urgency") in LEVELS
+            and all(is_text(marker.get(k)) for k in (
+                "importance_why", "urgency_why", "size", "who", "waiting_for", "due", "verdict",
+                "verdict_why", "reopen_when"))
+            and (marker.get("weekly_cost") is None or is_count(marker["weekly_cost"])
+                 or is_text(marker["weekly_cost"], False))
+            and (marker.get("recheck") is None
+                 or (isinstance(marker["recheck"], str) and DATE.match(marker["recheck"]))))
 
 
 def triage_state(issue: dict, comments: list, marker, marker_id, today: str) -> str:
     """new, changed, corrected, recheck or unchanged; the first that matches."""
     if marker is None:
         return "new"
-    seen = marker.get("seen") if isinstance(marker.get("seen"), int) else 0
-    newer = [c for c in comments if c["id"] > seen and not
-             (c["association"] in TRUSTED and read_marker(c["body"]) is not None)]
-    if marker.get("content") != content_hash(issue["title"], issue["body"]) or newer:
+    if not well_formed(marker):
         return "changed"
-    if any(name not in issue["labels"] for name in marker.get("labels") or []):
+    newer = [c for c in comments if c["id"] > marker["seen"] and triage_data(c) is None]
+    if marker["content"] != content_hash(issue["title"], issue["body"]) or newer:
+        return "changed"
+    if any(name not in issue["labels"] for name in marker["labels"]):
         return "corrected"
-    recheck = marker.get("recheck")
-    if isinstance(recheck, str) and DATE.match(recheck) and recheck <= today:
+    if marker["recheck"] is not None and marker["recheck"] <= today:
         return "recheck"
     return "unchanged"
 
@@ -143,7 +169,7 @@ def draft_ratings(data: dict) -> dict:
     in_use = {i["milestone"] for i in data["issues"]}
     ratings = {}
     for item in data["issues"]:
-        if item["triage_state"] != "new":
+        if item["triage_state"] != "new" and well_formed(item["marker"]):
             rating = {k: v for k, v in item["marker"].items() if k not in STORED_ONLY}
             rating["milestone"] = item["milestone"]
             ratings[str(item["number"])] = rating
@@ -154,6 +180,25 @@ def draft_ratings(data: dict) -> dict:
             "milestones": [{"number": m["number"], "title": m["title"], "description": m["description"],
                             "due": (m["due_on"] or "")[:10] or None, "close": False}
                            for m in data["milestones"] if m["state"] == "open" or m["title"] in in_use]}
+
+
+def merge_ratings(path: str, draft: dict, open_numbers: list):
+    """A ratings.json already in DIR is the user's work: keep it, drop closed issues, add missing drafts."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            old = json.load(handle)
+        assert isinstance(old, dict) and isinstance(old["ratings"], dict)
+    except (ValueError, KeyError, AssertionError):
+        sys.exit("%s is not a ratings file; move it away or fetch into another folder" % path)
+    if old.get("repo") != draft["repo"]:
+        sys.exit("%s belongs to %s, not %s; fetch into another folder" % (path, old.get("repo"), draft["repo"]))
+    still_open = {str(n) for n in open_numbers}
+    kept = {n: r for n, r in old["ratings"].items() if n in still_open}
+    added = {n: r for n, r in draft["ratings"].items() if n not in kept}
+    dropped = len(old["ratings"]) - len(kept)
+    old["ratings"] = dict(kept, **added)
+    return old, "kept ratings.json: %d ratings kept, %d dropped (issue no longer open), %d drafted" % (
+        len(kept), dropped, len(added))
 
 
 def clean(text) -> str:
@@ -181,15 +226,25 @@ def write_json(path: str, data: dict) -> None:
 
 def fetch(args) -> None:
     data = collect(args.repo, args.today)
+    path = os.path.join(args.dir, "ratings.json")
+    draft, note = draft_ratings(data), None
+    if os.path.exists(path):
+        draft, note = merge_ratings(path, draft, [i["number"] for i in data["issues"]])
     os.makedirs(args.dir, exist_ok=True)
     write_json(os.path.join(args.dir, "issues.json"), data)
-    write_json(os.path.join(args.dir, "ratings.json"), draft_ratings(data))
+    write_json(path, draft)
+    if note:
+        print(note)
     print_overview(data)
 
 
 def date_arg(text: str) -> str:
-    if not DATE.match(text):
-        raise argparse.ArgumentTypeError("expected YYYY-MM-DD")
+    try:
+        if not DATE.match(text):
+            raise ValueError(text)
+        datetime.datetime.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected a real date as YYYY-MM-DD, got %r" % text)
     return text
 
 
