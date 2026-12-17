@@ -34,6 +34,11 @@ MARKER = re.compile(r"<!-- eisenhower-triage:v1 (\{.*?\}) -->", re.DOTALL)
 DATE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 QUADRANTS = ("now", "plan", "quick", "neither")
 STORED_ONLY = ("quadrant", "labels", "content", "seen")  # in the comment, not in a rating
+REQUIRED = ("importance", "importance_why", "urgency", "urgency_why", "size", "who")
+NULLABLE = ("waiting_for", "due", "weekly_cost", "recheck", "verdict", "verdict_why", "reopen_when")
+RATING_KEYS = REQUIRED + NULLABLE  # what a triage comment stores
+OPTIONAL = NULLABLE + ("milestone",)  # may be missing from a rating; missing means null
+TRIAGE_START = "**Triage "  # a triage comment starts with this, so a quoted marker does not count
 PAGE = 100
 
 
@@ -52,18 +57,9 @@ def content_hash(title: str, body) -> str:
     return hashlib.sha256((title + "\n" + (body or "")).encode("utf-8")).hexdigest()[:12]
 
 
-def escaped(char: str) -> str:
-    """The JSON escape of one character (a surrogate pair above U+FFFF)."""
-    code = ord(char)
-    if code > 0xFFFF:
-        code -= 0x10000
-        return "\\u%04x\\u%04x" % (0xD800 + (code >> 10), 0xDC00 + (code & 0x3FF))
-    return "\\u%04x" % code
-
-
 def printable_json(data) -> str:
     """JSON on one printable line: unprintable characters (line breaks, bidi controls) are escaped."""
-    return "".join(c if c.isprintable() else escaped(c)
+    return "".join(c if c.isprintable() else json.dumps(c)[1:-1]
                    for c in json.dumps(data, ensure_ascii=False, sort_keys=True))
 
 
@@ -125,8 +121,10 @@ def get_all(path: str) -> list:
 
 
 def triage_data(comment: dict):
-    """The marker data if this is a triage comment (trusted author, readable marker), else None."""
-    return read_marker(comment["body"]) if comment["association"] in TRUSTED else None
+    """The marker data if this is a triage comment (trusted author, our heading, readable marker), else None."""
+    if comment["association"] not in TRUSTED or not (comment["body"] or "").startswith(TRIAGE_START):
+        return None
+    return read_marker(comment["body"])
 
 
 def trusted_marker(comments: list):
@@ -154,9 +152,8 @@ def well_formed(marker: dict) -> bool:
             and isinstance(marker.get("labels"), list) and all(is_text(n, False) for n in marker["labels"])
             and (marker.get("quadrant") is None or marker["quadrant"] in QUADRANTS)
             and marker.get("importance") in LEVELS and marker.get("urgency") in LEVELS
-            and all(is_text(marker.get(k)) for k in (
-                "importance_why", "urgency_why", "size", "who", "waiting_for", "due", "verdict",
-                "verdict_why", "reopen_when"))
+            and all(is_text(marker.get(k)) for k in RATING_KEYS
+                    if k not in ("importance", "urgency", "weekly_cost", "recheck"))
             and (marker.get("weekly_cost") is None or is_count(marker["weekly_cost"])
                  or is_text(marker["weekly_cost"], False))
             and (marker.get("recheck") is None
@@ -172,7 +169,8 @@ def triage_state(issue: dict, comments: list, marker, marker_id, today: str) -> 
     newer = [c for c in comments if c["id"] > marker["seen"] and triage_data(c) is None]
     if marker["content"] != content_hash(issue["title"], issue["body"]) or newer:
         return "changed"
-    if any(name not in issue["labels"] for name in marker["labels"]):
+    present = {name.lower() for name in issue["labels"]}
+    if any(name.lower() not in present for name in marker["labels"]):
         return "corrected"
     if marker.get("recheck") is not None and marker["recheck"] <= today:
         return "recheck"
@@ -200,7 +198,7 @@ def collect(repo: str, today: str) -> dict:
                 "labels": [l["name"] for l in raw.get("labels", [])],
                 "milestone": (raw.get("milestone") or {}).get("title"),
                 "updated_at": raw.get("updated_at"), "html_url": raw.get("html_url"),
-                "state": raw.get("state", "open"), "comments": comments}
+                "state": raw.get("state", "open"), "comments": comments, "comment_count": len(comments)}
         item["marker"], item["marker_comment_id"] = trusted_marker(comments)
         item["triage_state"] = triage_state(item, comments, item["marker"], item["marker_comment_id"], today)
         issues.append(item)
@@ -269,11 +267,10 @@ WHO = ("agent", "owner", "waiting")
 VERDICTS = ("close", "keep")
 TEXT_FIELDS = ("importance_why", "urgency_why", "waiting_for", "verdict_why", "reopen_when")
 CODE_SPAN = re.compile(r"(`+).+?\1", re.DOTALL)
-MENTION = re.compile(r"(?<![\w@])@\w")
+MENTION = re.compile(r"(?<![\w@])@\w[\w-]*")
 STAGE_NUMBER = re.compile(r"^M?(\d+(?:\.\d+)*)(?=$|[\s·:.])")
 STAGE_LETTER = re.compile(r"^([A-Za-z])\s*[·:.]")
 ROWS = (("now", "Now"), ("plan", "Planned"), ("quick", "Quick"), ("neither", "Neither"))
-OPTIONAL = ("waiting_for", "due", "weekly_cost", "recheck", "verdict", "verdict_why", "reopen_when", "milestone")
 
 
 def has_cost(cost) -> bool:
@@ -289,9 +286,10 @@ def is_date(value) -> bool:
     return True
 
 
-def mentions(text) -> bool:
-    """An @name outside a code span would notify a person when the text reaches GitHub."""
-    return isinstance(text, str) and bool(MENTION.search(CODE_SPAN.sub(" ", text)))
+def mentions(text):
+    """The first @name outside a code span (it would notify a person on GitHub), else None."""
+    found = MENTION.search(CODE_SPAN.sub(" ", text)) if isinstance(text, str) else None
+    return found.group(0) if found else None
 
 
 def sequence_key(title: str):
@@ -345,6 +343,20 @@ def validate(issues: dict, ratings: dict) -> list:
     errors += ["#%s: rating for no open issue" % n for n in rated if n not in open_numbers]
     for number in (n for n in rated if n in open_numbers):
         errors += ["#%s: %s" % (number, e) for e in rating_errors(rated[number], scheme, ratings, issues)]
+    for item in issues["issues"] if not errors else []:  # the comment can only be built from sound data
+        rating = dict(dict.fromkeys(OPTIONAL), **rated[str(item["number"])])
+        errors += ["#%d: %s" % (item["number"], e) for e in comment_errors(item, rating, scheme, issues["date"])]
+    return errors
+
+
+def comment_errors(item: dict, rating: dict, scheme: dict, date: str) -> list:
+    """Checked on the finished text, so no field, label or pairing of backticks can slip past.
+    A code span never crosses a line: each line is its own list item."""
+    data, visible, body = new_comment(item, rating, scheme, date)
+    errors = ["the comment would mention %s; put it in `backticks` or leave it out" % found
+              for found in [next(filter(None, map(mentions, visible.split("\n"))), None)] if found]
+    if len(body) > COMMENT_MAX:
+        errors.append("the comment would be %d characters; GitHub allows %d" % (len(body), COMMENT_MAX))
     return errors
 
 
@@ -357,12 +369,15 @@ def scheme_errors(scheme: dict) -> list:
             errors.append("scheme.%s must map levels (%s) to non-empty label names" % (scale, ", ".join(known)))
         else:
             seen += labels.values()
-    errors += ["scheme uses the label %r twice" % n for n in sorted({n for n in seen if seen.count(n) > 1})]
+    lowered = [n.lower() for n in seen]  # GitHub ignores case in label names
+    errors += ["scheme uses the label %r twice" % n for n in sorted({n for n in seen if lowered.count(n.lower()) > 1})]
+    errors += ["label %r is longer than %d characters" % (n, LABEL_MAX) for n in seen if len(n) > LABEL_MAX]
     replaces = scheme.get("replaces", [])
     if not isinstance(replaces, list) or not all(isinstance(n, str) for n in replaces):
         errors.append("scheme.replaces must be a list of label names")
     else:
-        errors += ["scheme.replaces names %r, which the scheme itself uses" % n for n in replaces if n in seen]
+        errors += ["scheme.replaces names %r, which the scheme itself uses" % n for n in replaces
+                   if n.lower() in lowered]
     return errors
 
 
@@ -374,10 +389,15 @@ def milestone_errors(mile: list, issues: dict) -> list:
         if not (isinstance(m, dict) and isinstance(name, str) and (m.get("due") is None or is_date(m["due"]))):
             errors.append("milestone %r needs a title and a due date as YYYY-MM-DD or null" % (m,))
             continue
+        if not name.strip():
+            errors.append("a milestone title must not be blank")
+            continue
         titles.append(name)
         number = m.get("number")
-        if number is not None:
-            numbers.append(number)
+        if milestone_number(m, issues) is not None:  # by its number, or by a title GitHub already has
+            numbers.append(milestone_number(m, issues))
+        elif m.get("close") is True:
+            errors.append("milestone %s is new, so it cannot be closed" % name)
         if number is not None and (not isinstance(number, int) or isinstance(number, bool) or number not in github):
             errors.append("milestone %s: number %r is not null or a milestone GitHub knows" % (name, number))
         if not isinstance(m.get("close", False), bool):
@@ -411,8 +431,6 @@ def rating_errors(rating, scheme: dict, ratings: dict, issues: dict) -> list:
     for key in TEXT_FIELDS:
         if not is_text(rating.get(key)):
             errors.append("%s must be text or null" % key)
-        elif mentions(rating.get(key)):
-            errors.append("%s has an @name outside a code span" % key)
     for key in ("due", "recheck"):
         if rating.get(key) is not None and not is_date(rating[key]):
             errors.append("%s must be a date as YYYY-MM-DD" % key)
@@ -563,8 +581,6 @@ def fetch(args) -> None:
 
 
 SCALES = ("importance", "urgency", "size")
-RATING_KEYS = ("importance", "importance_why", "urgency", "urgency_why", "size", "who", "waiting_for", "due",
-               "weekly_cost", "recheck", "verdict", "verdict_why", "reopen_when")  # what a comment stores
 DEFAULT_LABELS = {
     "importance: high": ("b60205", "Never doing it would be bad"),
     "importance: medium": ("fbca04", "Never doing it would be noticeable"),
@@ -576,32 +592,16 @@ DEFAULT_LABELS = {
     "size: M": ("ededed", "One plan with a few tasks"),
     "size: L": ("ededed", "Several sessions")}
 NOON = "T12:00:00Z"  # GitHub shifts due dates into its own zone; noon keeps the day
-
-
-def shown(text) -> str:
-    """Names and titles in the change list: a JSON string, so every character that will be sent
-    is visible and nothing can fake a line of its own."""
-    return printable_json(text)
+LABEL_MAX = 50  # GitHub's limits
+COMMENT_MAX = 65536
+UNDO_ORDER = "To undo, run the undo lines from the last one up."
 
 
 def milestone_number(entry: dict, issues: dict):
     """GitHub's number for a ratings.json milestone: its own, or that of a milestone with its title."""
     if entry.get("number") is not None:
         return entry["number"]
-    return next((m["number"] for m in issues["milestones"] if m["title"] == entry["title"]), None)
-
-
-def plan_errors(issues: dict, ratings: dict) -> list:
-    """What validate cannot see because it needs GitHub's titles."""
-    errors, numbers = [], []
-    for entry in ratings["milestones"]:
-        number = milestone_number(entry, issues)
-        if number is None and entry.get("close"):
-            errors.append("milestone %s is new, so it cannot be closed" % entry["title"])
-        numbers.append(number)
-    errors += ["milestone %d appears twice in ratings.json (once by its title)" % n
-               for n in sorted({n for n in numbers if n is not None and numbers.count(n) > 1})]
-    return errors
+    return next((m["number"] for m in issues.get("milestones", []) if m.get("title") == entry["title"]), None)
 
 
 def readable(text) -> str:
@@ -610,13 +610,13 @@ def readable(text) -> str:
     return clean(text).strip().replace("<", "&lt;").replace(">", "&gt;")
 
 
-def comment_body(rating: dict, labels: list, date: str, marker: str) -> str:
-    """The triage comment: readable lines, then the marker."""
-    r = dict(dict.fromkeys(RATING_KEYS), **rating)
+def visible_text(rating: dict, labels: list, date: str) -> str:
+    """The readable part of the triage comment; rating has every key of RATING_KEYS."""
+    r = rating
     urgency = [readable(labels[1]), readable(r["urgency_why"])]
     urgency.append("due " + r["due"] if r["due"] else "")
     urgency.append("costs %s a week" % readable(r["weekly_cost"]) if has_cost(r["weekly_cost"]) else "")
-    lines = ["**Triage %s: %s**" % (date, dict(ROWS)[quadrant(r["importance"], r["urgency"])]), "",
+    lines = [TRIAGE_START + "%s: %s**" % (date, dict(ROWS)[quadrant(r["importance"], r["urgency"])]), "",
              "- Importance: %s · %s" % (readable(labels[0]), readable(r["importance_why"])),
              "- Urgency: " + " · ".join(p for p in urgency if p),
              "- Size: " + readable(labels[2]),
@@ -627,7 +627,17 @@ def comment_body(rating: dict, labels: list, date: str, marker: str) -> str:
         verdict = [r["verdict"], readable(r["verdict_why"])]
         verdict.append("reopen when: " + readable(r["reopen_when"]) if r["reopen_when"] else "")
         lines.append("- Verdict: " + " · ".join(p for p in verdict if p))
-    return "\n".join(lines + ["", marker])
+    return "\n".join(line.rstrip() for line in lines)
+
+
+def new_comment(item: dict, rating: dict, scheme: dict, date: str):
+    """(marker data, visible text, whole body) of the triage comment this rating asks for."""
+    labels = [scheme[s][rating[s]] for s in SCALES]
+    data = dict({k: rating[k] for k in RATING_KEYS}, quadrant=quadrant(rating["importance"], rating["urgency"]),
+                labels=labels, content=content_hash(item["title"], item.get("body")),
+                seen=max([c["id"] for c in item.get("comments", []) if triage_data(c) is None] + [0]))
+    visible = visible_text(rating, labels, date)
+    return data, visible, visible + "\n\n" + write_marker(data)
 
 
 def issue_changes(item: dict, rating: dict, scheme: dict, issues: dict, ratings: dict):
@@ -646,13 +656,11 @@ def issue_changes(item: dict, rating: dict, scheme: dict, issues: dict, ratings:
     if (entry is None and item["milestone"] is not None) or (entry is not None and (number is None or number != now)):
         change["milestone"] = {"old": now, "old_title": item["milestone"], "number": number,
                                "title": entry["title"] if entry else None}
-    data = dict({k: rating[k] for k in RATING_KEYS}, quadrant=quadrant(rating["importance"], rating["urgency"]),
-                labels=targets, content=content_hash(item["title"], item["body"]),
-                seen=max([c["id"] for c in item["comments"] if triage_data(c) is None] + [0]))
+    data, _, body = new_comment(item, rating, scheme, issues["date"])
     if data != item["marker"]:
-        old = next((c["body"] for c in item["comments"] if c["id"] == item["marker_comment_id"]), None)
-        change["comment"] = {"id": item["marker_comment_id"], "old": old,
-                             "body": comment_body(rating, targets, issues["date"], write_marker(data))}
+        old = next((c for c in item["comments"] if c["id"] == item["marker_comment_id"]), {})
+        change["comment"] = {"id": item["marker_comment_id"], "old": old.get("body"), "author": old.get("author"),
+                             "body": body}
     if change["add"] or change["remove"] or change["milestone"] or change["comment"] or change["close"]:
         return change
     return None
@@ -704,20 +712,28 @@ def is_empty(plan: dict) -> bool:
     return not any(plan[k] for k in ("labels", "create", "update", "issues", "close"))
 
 
+def comment_step(comment: dict) -> str:
+    if comment["id"]:
+        return "edit triage comment %d by %s" % (comment["id"], printable_json(comment["author"]))
+    return "new triage comment"
+
+
 def render(plan: dict) -> str:
-    """The change list the user approves. Its SHA-256 is the id, so it names every value sent."""
+    """The change list the user approves. Its SHA-256 is the id, so it names every value sent.
+    Names and titles are JSON strings: every character is visible and none can fake a line."""
+    show = printable_json
     out = ["Change list for %s (data fetched %s)" % (plan["repo"], plan["date"])]
     if is_empty(plan):
         return "\n".join(out + ["", "Nothing to change."])
     if plan["labels"]:
         out += ["", "Labels to create:"] + ["- %s, colour %s, %s" % (
-            shown(l["name"]), l["color"], "description " + shown(l["description"]) if "description" in l
+            show(l["name"]), l["color"], "description " + show(l["description"]) if "description" in l
             else "no description") for l in plan["labels"]]
     if plan["create"] or plan["update"]:
         out += ["", "Milestones:"]
         for body in plan["create"]:
             out.append("- create %s, due %s, description %s" % (
-                shown(body["title"]), (body.get("due_on") or "none")[:10], shown(body.get("description", ""))))
+                show(body["title"]), (body.get("due_on") or "none")[:10], show(body.get("description", ""))))
         for item in plan["update"]:
             old, parts = item["old"], []
             for key, value in sorted(item["change"].items()):
@@ -725,28 +741,27 @@ def render(plan: dict) -> str:
                 if key == "due_on":
                     parts.append("due %s → %s" % ((before or "none")[:10], (value or "none")[:10]))
                 else:
-                    parts.append("%s %s → %s" % (key, shown(before), shown(value)))
-            out.append("- milestone %d %s: %s" % (item["number"], shown(old["title"]), "; ".join(parts)))
+                    parts.append("%s %s → %s" % (key, show(before), show(value)))
+            out.append("- milestone %d %s: %s" % (item["number"], show(old["title"]), "; ".join(parts)))
     if plan["issues"]:
         out += ["", "Issues:"]
     for change in plan["issues"]:
-        out.append("#%d %s" % (change["number"], shown(change["title"])))
+        out.append("#%d %s" % (change["number"], show(change["title"])))
         if change["add"]:
-            out.append("  - add labels: " + ", ".join(shown(n) for n in change["add"]))
+            out.append("  - add labels: " + ", ".join(show(n) for n in change["add"]))
         if change["remove"]:
-            out.append("  - remove labels: " + ", ".join(shown(n) for n in change["remove"]))
+            out.append("  - remove labels: " + ", ".join(show(n) for n in change["remove"]))
         mile = change["milestone"]
         if mile:
-            out.append("  - milestone: %s → %s" % (shown(mile["old_title"]) if mile["old_title"] else "none",
-                                                   shown(mile["title"]) if mile["title"] else "none"))
-        comment = change["comment"]
-        if comment:
-            out.append("  - %s:" % ("edit triage comment %d" % comment["id"] if comment["id"] else "new triage comment"))
-            out += [("      " + line).rstrip() for line in comment["body"].split("\n")]
+            out.append("  - milestone: %s → %s" % (show(mile["old_title"]) if mile["old_title"] else "none",
+                                                   show(mile["title"]) if mile["title"] else "none"))
+        if change["comment"]:
+            out.append("  - %s:" % comment_step(change["comment"]))
+            out += [("      " + line) if line else "" for line in change["comment"]["body"].split("\n")]
         if change["close"]:
             out.append("  - close as not planned")
     if plan["close"]:
-        out += ["", "Milestones to close:"] + ["- close milestone %d %s" % (m["number"], shown(m["title"]))
+        out += ["", "Milestones to close:"] + ["- close milestone %d %s" % (m["number"], show(m["title"]))
                                                for m in plan["close"]]
     return "\n".join(out)
 
@@ -762,9 +777,9 @@ def command(*args) -> str:
 
 def steps(plan: dict, keep) -> list:
     """The writes in order: labels, milestones, issues (labels, milestone, comment, close), closing
-    milestones. Each has `what`, method, path, body, the issue it touches, and `undo(result)`, which
-    returns runnable lines; keep(body) saves a body in DIR and returns its path."""
-    base = "repos/" + plan["repo"]
+    milestones. Each has `what`, method, path, body, the issue it touches, and its undo lines (a
+    function of GitHub's answer where the undo needs a new id); keep(body) saves a body in DIR."""
+    base, show = "repos/" + plan["repo"], printable_json
     out = []
 
     def add(what, method, path, body, undo, issue=None, **extra):
@@ -772,50 +787,47 @@ def steps(plan: dict, keep) -> list:
                          "issue": issue}, **extra))
 
     for label in plan["labels"]:
-        path = "%s/labels/%s" % (base, quote(label["name"], safe=""))
-        add("create label " + shown(label["name"]), "POST", base + "/labels", label,
-            lambda r, path=path: [command("-X", "DELETE", path)])
+        add("create label " + show(label["name"]), "POST", base + "/labels", label,
+            [command("-X", "DELETE", "%s/labels/%s" % (base, quote(label["name"], safe="")))])
     for body in plan["create"]:
-        add("create milestone " + shown(body["title"]), "POST", base + "/milestones", body,
+        add("create milestone " + show(body["title"]), "POST", base + "/milestones", body,
             lambda r: [command("-X", "DELETE", "%s/milestones/%d" % (base, r["number"]))], created=body["title"])
     for item in plan["update"]:
         path = "%s/milestones/%d" % (base, item["number"])
         old = {k: item["old"].get(k) for k in item["change"]}
-        add("update milestone %d %s" % (item["number"], shown(item["old"]["title"])), "PATCH", path, item["change"],
-            lambda r, path=path, old=old: [command("-X", "PATCH", path, "--input", keep(old))])
+        add("update milestone %d %s" % (item["number"], show(item["old"]["title"])), "PATCH", path, item["change"],
+            [command("-X", "PATCH", path, "--input", keep(old))])
     for change in plan["issues"]:
         number, path = change["number"], "%s/issues/%d" % (base, change["number"])
-        head = "#%d %s: " % (number, shown(change["title"]))
+        head = "#%d %s: " % (number, show(change["title"]))
         if change["add"]:
-            add(head + "add labels " + ", ".join(shown(n) for n in change["add"]), "POST", path + "/labels",
-                {"labels": change["add"]}, lambda r, names=change["add"], path=path: [
-                    command("-X", "DELETE", "%s/labels/%s" % (path, quote(n, safe=""))) for n in names], number)
+            add(head + "add labels " + ", ".join(show(n) for n in change["add"]), "POST", path + "/labels",
+                {"labels": change["add"]},
+                [command("-X", "DELETE", "%s/labels/%s" % (path, quote(n, safe=""))) for n in change["add"]], number)
         for name in change["remove"]:
-            add(head + "remove label " + shown(name), "DELETE", "%s/labels/%s" % (path, quote(name, safe="")), None,
-                lambda r, name=name, path=path: [
-                    command("-X", "POST", path + "/labels", "--input", keep({"labels": [name]}))], number)
+            add(head + "remove label " + show(name), "DELETE", "%s/labels/%s" % (path, quote(name, safe="")), None,
+                [command("-X", "POST", path + "/labels", "--input", keep({"labels": [name]}))], number)
         mile = change["milestone"]
         if mile:
             back = "milestone=%s" % (mile["old"] if mile["old"] is not None else "null")
-            add(head + "milestone " + (shown(mile["title"]) if mile["title"] else "none"), "PATCH", path,
-                {"milestone": mile["number"]}, lambda r, path=path, back=back: [
-                    command("-X", "PATCH", path, "-F", back)], number, new_milestone=mile["title"])
+            add(head + "milestone " + (show(mile["title"]) if mile["title"] else "none"), "PATCH", path,
+                {"milestone": mile["number"]}, [command("-X", "PATCH", path, "-F", back)], number,
+                new_milestone=mile["title"])
         comment = change["comment"]
         if comment and comment["id"]:
             target = "%s/issues/comments/%d" % (base, comment["id"])
-            add(head + "edit triage comment %d" % comment["id"], "PATCH", target, {"body": comment["body"]},
-                lambda r, target=target, old=comment["old"]: [
-                    command("-X", "PATCH", target, "--input", keep({"body": old}))], number)
+            add(head + comment_step(comment), "PATCH", target, {"body": comment["body"]},
+                [command("-X", "PATCH", target, "--input", keep({"body": comment["old"]}))], number)
         elif comment:
-            add(head + "new triage comment", "POST", path + "/comments", {"body": comment["body"]},
+            add(head + comment_step(comment), "POST", path + "/comments", {"body": comment["body"]},
                 lambda r: [command("-X", "DELETE", "%s/issues/comments/%d" % (base, r["id"]))], number)
         if change["close"]:
             add(head + "close as not planned", "PATCH", path, {"state": "closed", "state_reason": "not_planned"},
-                lambda r, path=path: [command("-X", "PATCH", path, "-f", "state=open")], number)
+                [command("-X", "PATCH", path, "-f", "state=open")], number)
     for mile in plan["close"]:
         path = "%s/milestones/%d" % (base, mile["number"])
-        add("close milestone %d %s" % (mile["number"], shown(mile["title"])), "PATCH", path, {"state": "closed"},
-            lambda r, path=path: [command("-X", "PATCH", path, "-f", "state=open")], closes=mile["number"])
+        add("close milestone %d %s" % (mile["number"], show(mile["title"])), "PATCH", path, {"state": "closed"},
+            [command("-X", "PATCH", path, "-f", "state=open")], closes=mile["number"])
     return out
 
 
@@ -829,11 +841,33 @@ def mark_used(directory: str, issues: dict, ratings: dict, run_id: str) -> None:
     write_json(os.path.join(directory, "issues.json"), dict(issues, used=run_id))
 
 
+def read(path: str) -> dict:
+    answer = gh("GET", path)
+    if not isinstance(answer, dict):
+        raise GhError("gh api GET %s did not answer with an object" % path)
+    return answer
+
+
+def changed_since(fresh: dict, item: dict, issues: dict):
+    """Why the issue may not be written any more, or None. Timestamps are not compared: GitHub bumps
+    them for a mere cross-reference, and a milestone rename keeps its number."""
+    if fresh.get("state") != "open":
+        return "closed on GitHub since the fetch"
+    then = (item["title"], item["body"] or "", sorted(n.lower() for n in item["labels"]),
+            next((m["number"] for m in issues["milestones"] if m["title"] == item["milestone"]), None),
+            item.get("comment_count"))
+    now = (fresh.get("title"), fresh.get("body") or "",
+           sorted(str(l.get("name")).lower() for l in fresh.get("labels") or [] if isinstance(l, dict)),
+           (fresh.get("milestone") or {}).get("number"), fresh.get("comments"))
+    return None if then == now else "changed on GitHub since the fetch"
+
+
 def stop(message: str, left: list, code: int) -> None:
     print(message)
     print("Not done:")
     print("\n".join("- " + s["what"] for s in left) or "- (nothing)")
     print("Fetch into the same folder again, then apply again: the new list holds what is left.")
+    print(UNDO_ORDER)
     sys.exit(code)
 
 
@@ -848,34 +882,36 @@ def execute(args, issues: dict, ratings: dict, plan: dict, run_id: str) -> None:
 
     todo = steps(plan, keep)
     fetched = {i["number"]: i for i in issues["issues"]}
+    edits = {c["number"]: c["comment"] for c in plan["issues"] if c["comment"] and c["comment"]["id"]}
     created, checked, skipped, held = {}, set(), {}, []
-    wrote = False
-    print("Applying change list %s to %s" % (run_id, plan["repo"]))
+    wrote = writing = False
+    print("Applying change list %s to %s. Each write prints its undo. %s" % (run_id, plan["repo"], UNDO_ORDER))
     index = 0
     try:
         for index, step in enumerate(todo):
-            number = step["issue"]
+            writing, number = False, step["issue"]
             if number in skipped:
                 continue
             if number is not None and number not in checked:
                 checked.add(number)
-                fresh = gh("GET", "repos/%s/issues/%d" % (plan["repo"], number))
-                if not isinstance(fresh, dict):
-                    raise GhError("gh api GET issue %d answered without an issue" % number)
                 old = fetched[number]
-                why = ("closed on GitHub since the fetch" if fresh.get("state") != "open" else
-                       "changed on GitHub since the fetch" if fresh.get("updated_at") != old["updated_at"] else None)
+                why = changed_since(read("repos/%s/issues/%d" % (plan["repo"], number)), old, issues)
+                if not why and number in edits:
+                    now = read("repos/%s/issues/comments/%d" % (plan["repo"], edits[number]["id"]))
+                    if now.get("body") != edits[number]["old"]:
+                        why = "its triage comment was edited since the fetch"
                 if why:
-                    skipped[number] = {"why": why, "title": old["title"], "in": {
-                        (fresh.get("milestone") or {}).get("number"),
-                        next((m["number"] for m in issues["milestones"] if m["title"] == old["milestone"]), None)}}
-                    print("skipped #%d %s: %s" % (number, shown(old["title"]), why))
+                    skipped[number] = {"why": why, "title": old["title"]}
+                    print("skipped #%d %s: %s" % (number, printable_json(old["title"]), why))
                     continue
-            blockers = [n for n, s in skipped.items() if step.get("closes") in s["in"]]
-            if step.get("closes") is not None and blockers:
-                held.append("%s: left open, because #%s was skipped and may still sit in it" % (
-                    step["what"], ", #".join(str(n) for n in blockers)))
-                continue
+            if step.get("closes") is not None:
+                if skipped:
+                    held.append("%s: held, because an issue was skipped" % step["what"])
+                    continue
+                left = read(step["path"]).get("open_issues")
+                if left != 0:
+                    held.append("%s: left open, %s open issues still in it" % (step["what"], left))
+                    continue
             body = step["body"]
             if step.get("new_milestone") and body["milestone"] is None:
                 body = {"milestone": created[step["new_milestone"]]}
@@ -884,27 +920,31 @@ def execute(args, issues: dict, ratings: dict, plan: dict, run_id: str) -> None:
             else:
                 mark_used(args.dir, issues, ratings, run_id)
                 wrote = True
+            writing = True
             result = gh(step["method"], step["path"], body)
             try:
                 if step.get("created"):
                     created[step["created"]] = result["number"]
-                undo = step["undo"](result)
+                undo = step["undo"](result) if callable(step["undo"]) else step["undo"]
             except (TypeError, KeyError):
                 raise GhError("gh api -X %s %s answered without the expected fields" % (step["method"], step["path"]))
             print("done: " + step["what"])
             for line in undo:
                 print("undo: " + line)
     except GhError as err:
-        stop("FAILED at: %s\n%s\nIt may or may not have reached GitHub." % (todo[index]["what"], err),
+        stop("FAILED at: %s\n%s\n%s" % (todo[index]["what"], err, "It may or may not have reached GitHub."
+                                        if writing else "A read failed; this step was not written."),
              [s for s in todo[index:] if s["issue"] not in skipped], 1)
     except KeyboardInterrupt:
-        stop("STOPPED by Ctrl-C at: %s (it may or may not have reached GitHub)." % todo[index]["what"],
+        stop("STOPPED by Ctrl-C at: %s (%s)." % (todo[index]["what"], "it may or may not have reached GitHub"
+                                                 if writing else "not written"),
              [s for s in todo[index:] if s["issue"] not in skipped], 130)
     for line in held:
         print(line)
     if skipped:
         print("Skipped, because they changed after the fetch (fetch again, check their ratings, apply again):")
-        print("\n".join("- #%d %s: %s" % (n, shown(s["title"]), s["why"]) for n, s in sorted(skipped.items())))
+        print("\n".join("- #%d %s: %s" % (n, printable_json(s["title"]), s["why"]) for n, s in sorted(skipped.items())))
+    if skipped or held:
         sys.exit(1)
     print("All done.")
 
@@ -914,7 +954,7 @@ def apply(args) -> None:
     if issues.get("used"):
         sys.exit("issues.json in %s has already been used to change GitHub; fetch into the same folder again "
                  "and apply the new list" % args.dir)
-    errors = validate(issues, ratings) or plan_errors(issues, ratings)
+    errors = validate(issues, ratings)
     if errors:
         print("The ratings need fixing first:")
         print("\n".join("- " + clean(e) for e in errors))
@@ -933,13 +973,23 @@ def apply(args) -> None:
         print("Refused: no push access to %s. Nothing was written." % issues["repo"])
         sys.exit(1)
     if args.approved != run_id:
-        print("Refused: %s is not the id of the change list as it stands now (%s). Nothing was written; "
-              "show the list again and ask again." % (clean(args.approved), run_id))
+        print("Refused: %s is not the id of the change list as it stands now. Nothing was written. Show the "
+              "list again and ask the user again." % clean(args.approved))
         sys.exit(1)
     if is_empty(plan):
         print(text)
         return
     execute(args, issues, ratings, plan, run_id)
+
+
+def pause_arg(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        value = -1.0
+    if not (math.isfinite(value) and value >= 0):
+        raise argparse.ArgumentTypeError("expected a number of seconds, 0 or more, got %r" % text)
+    return value
 
 
 def date_arg(text: str) -> str:
@@ -969,7 +1019,7 @@ def main(argv=None) -> None:
     three = sub.add_parser("apply", help="print the change list, or write it once approved")
     three.add_argument("--dir", required=True, help="folder with issues.json and ratings.json")
     three.add_argument("--approved", help="the id of the change list the user said yes to")
-    three.add_argument("--pause", type=float, default=1.0, help="seconds between writes (GitHub asks for 1)")
+    three.add_argument("--pause", type=pause_arg, default=1.0, help="seconds between writes (GitHub asks for 1)")
     three.set_defaults(func=apply)
     args = parser.parse_args(argv)
     args.func(args)

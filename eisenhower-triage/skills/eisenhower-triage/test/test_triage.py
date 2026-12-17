@@ -35,7 +35,7 @@ def triage_comment(comment_id, issue_, assoc="OWNER", seen=0, **extra):
                 content=triage.content_hash(issue_["title"], issue_["body"]))
     data.update(extra)
     return {"id": comment_id, "user": {"login": "maintainer"}, "author_association": assoc,
-            "body": "Triage\n\n" + triage.write_marker(data)}
+            "body": "**Triage 2026-12-01: Planned**\n\n" + triage.write_marker(data)}
 
 
 def human_comment(comment_id, assoc="OWNER"):
@@ -188,6 +188,7 @@ class Fetch(FakeGitHub, unittest.TestCase):
         self.assertEqual(item["marker"]["quadrant"], "plan")
         self.assertEqual(item["comments"][0]["association"], "OWNER")
         self.assertEqual(sorted(item), sorted(["number", "title", "body", "labels", "milestone", "updated_at",
+                                               "comment_count",
                                                "html_url", "state", "triage_state", "comments", "marker",
                                                "marker_comment_id"]))
         ratings = self.stored("ratings.json")
@@ -239,6 +240,17 @@ class Fetch(FakeGitHub, unittest.TestCase):
                                    triage_comment(20, one, seen=10, importance="high")]})
         self.assertEqual(self.states(), {1: "unchanged"})
         self.assertEqual(self.stored("ratings.json")["ratings"]["1"]["importance"], "high")
+
+    def test_label_case_is_no_correction(self):
+        one = issue(1, labels=["Importance: High", "URGENCY: LOW", "size: m"])
+        self.run_fetch([one], {1: [triage_comment(10, one)]})
+        self.assertEqual(self.states(), {1: "unchanged"})
+
+    def test_copied_marker_is_not_a_triage_comment(self):
+        one = issue(1)
+        copied = dict(triage_comment(10, one), body="As noted before:\n" + triage_comment(10, one)["body"])
+        self.run_fetch([one], {1: [copied]})
+        self.assertEqual(self.states(), {1: "new"})
 
     def test_contributor_is_not_trusted(self):
         one = issue(1)
@@ -404,6 +416,14 @@ class Show(unittest.TestCase):
         broken("mention in milestone", lambda s: s.milestones[0].update(description="cc @x"), "@", "M1")
         broken("mention after code span", lambda s: s.rated["1"].update(
             verdict_why="`@a` and @b", verdict="keep"), "@")
+        broken("mention across fields", lambda s: s.rated["1"].update(
+            importance_why="a `b", urgency_why="c` @bob"), "@bob")
+        broken("mention between two fields' backticks", lambda s: s.rated["1"].update(
+            importance_why="a `b @bob", urgency_why="c` d"), "@bob")
+        broken("mention in weekly cost", lambda s: s.rated["1"].update(
+            urgency="high", weekly_cost="ask @bob"), "@bob")
+        broken("mention in a label", lambda s: s.scheme["size"].update(M="@team"), "@team")
+        broken("comment too long", lambda s: s.rated["1"].update(importance_why="x" * 70000), "65536")
         broken("bad due", lambda s: s.rated["1"].update(due="2026-02-31"), "due")
         broken("bad recheck", lambda s: s.rated["1"].update(recheck="soon"), "recheck")
         broken("text of wrong type", lambda s: s.rated["1"].update(importance_why=5), "importance_why")
@@ -591,6 +611,17 @@ class Show(unittest.TestCase):
         e("number unknown to GitHub", lambda s: (s.milestones.append(stage("X", 99)), s.hidden.add(99)), "number")
         e("duplicate number", lambda s: s.milestones.append(stage("Y", 1)), "number")
         e("close not a bool", lambda s: s.milestones[0].update(close="yes"), "close")
+        e("blank title", lambda s: s.milestones.append(stage("  ")), "blank")
+        e("label too long", lambda s: s.scheme["size"].update(S="x" * 51), "50")
+        e("label twice ignoring case", lambda s: s.scheme["size"].update(S="Importance: HIGH"), "twice")
+        e("new milestone closed", lambda s: s.milestones.append(stage("Later", close=True)), "cannot be closed")
+        with self.subTest("same milestone by number and by title"):
+            self.setUp()
+            self.add(1)
+            issues, ratings = self.files()
+            ratings["milestones"][0]["title"] = "M1 · Renamed"  # GitHub still calls #1 "M1 · First"
+            ratings["milestones"].append(stage("M1 · First"))
+            self.assertTrue([e for e in triage.validate(issues, ratings) if "number" in e])
         e("description not text", lambda s: s.milestones[0].update(description=5), "description")
 
     def test_weekly_cost(self):
@@ -738,7 +769,8 @@ class Apply(FakeGitHub, unittest.TestCase):
         for text in ('"importance: low"', "c5def5", "Never doing it would hardly matter", '"urgency: high"',
                      '"size: S"', '"M2 · Next"', "2027-01-31", '"M1 · Old name"', '"M1 · New name"', '"Done"',
                      '"priority: P2"', "**Triage 2026-12-17: Planned**", "eisenhower-triage:v1",
-                     "less than we thought", "close as not planned", '"Login fails"'):
+                     "less than we thought", "close as not planned", '"Login fails"',
+                     'edit triage comment 40 by "maintainer"'):
             self.assertIn(text, out)
         self.assertNotIn("Nothing to do", out)  # issue 5 needs no change
         self.assertNotIn('"bug"', out)
@@ -750,6 +782,7 @@ class Apply(FakeGitHub, unittest.TestCase):
         bad = "%08x" % ((int(good, 16) + 1) % 2 ** 32)
         out = self.apply(bad)
         self.assertEqual(self.code, 1, out)
+        self.assertNotIn(good, out + self.err)  # no id to retry with without asking the user
         self.assertEqual(self.writes(), [])
         self.assertNotIn("used", self.stored("issues.json"))
 
@@ -835,17 +868,19 @@ class Apply(FakeGitHub, unittest.TestCase):
             ("GET", "repos/o/n/issues/3"), ("POST", "repos/o/n/issues/3/labels"),
             ("DELETE", "repos/o/n/issues/3/labels/importance%3A%20medium"),
             ("POST", "repos/o/n/issues/3/comments"), ("PATCH", "repos/o/n/issues/3"),
-            ("GET", "repos/o/n/issues/4"), ("POST", "repos/o/n/issues/4/labels"),
+            ("GET", "repos/o/n/issues/4"), ("GET", "repos/o/n/issues/comments/40"),
+            ("POST", "repos/o/n/issues/4/labels"),
             ("DELETE", "repos/o/n/issues/4/labels/importance%3A%20high"), ("PATCH", "repos/o/n/issues/comments/40"),
-            ("PATCH", "repos/o/n/milestones/2")])
+            ("GET", "repos/o/n/milestones/2"), ("PATCH", "repos/o/n/milestones/2")])
         bodies = [json.loads(c["body"]) if c["body"] else None for c in self.calls()]
         self.assertEqual(bodies[17], {"state": "closed", "state_reason": "not_planned"})
-        self.assertEqual(bodies[22], {"state": "closed"})
+        self.assertEqual(bodies[24], {"state": "closed"})
         self.assertEqual(bodies[3], {"title": "M2 · Next", "description": "next", "due_on": "2027-01-31T12:00:00Z"})
         self.assertEqual(bodies[4], {"title": "M1 · New name"})
         self.assertEqual(bodies[11], {"milestone": 3})
         self.assertEqual(self.github()["milestones"][1]["state"], "closed")
         self.assertEqual(out.count("undo: "), 19 + 6)  # one per write, one per added label beyond the first
+        self.assertIn("from the last one up", out)
 
     def test_comment_is_edited_in_place(self):
         self.scenario()
@@ -865,10 +900,10 @@ class Apply(FakeGitHub, unittest.TestCase):
     def test_comment_text(self):
         self.scenario()
         out, _ = self.listing()
-        body = triage.comment_body(dict(RATING, importance="medium", urgency="high", due="2026-12-24", size="S",
+        body = triage.visible_text(dict(RATING, importance="medium", urgency="high", due="2026-12-24", size="S",
                                         who="waiting", waiting_for="legal", recheck="2027-01-05",
                                         verdict="keep", verdict_why="demo"),
-                                   ["importance: medium", "urgency: high", "size: S"], "2026-12-17", "{}")
+                                   ["importance: medium", "urgency: high", "size: S"], "2026-12-17")
         self.assertEqual(body.splitlines(), [
             "**Triage 2026-12-17: Now**", "",
             "- Importance: importance: medium · core",
@@ -876,21 +911,25 @@ class Apply(FakeGitHub, unittest.TestCase):
             "- Size: size: S",
             "- Waiting for: legal",
             "- Recheck on: 2027-01-05",
-            "- Verdict: keep · demo", "", "{}"])
+            "- Verdict: keep · demo"])
         self.assertIn("\n      **Triage 2026-12-17: Now**\n", out)  # issue 2, shown indented
 
-    def test_changed_meanwhile_is_skipped(self):
+    def meanwhile(self, change):
+        """The listing, then someone else changes GitHub, then the yes."""
         self.scenario()
         _, good = self.listing()
         state = self.github()
-        for item in state["issues"]:
-            if item["number"] == 2:
-                item["updated_at"] = "2026-12-17T09:00:00Z"  # edited by someone after the fetch
-            if item["number"] == 3:
-                item["state"] = "closed"  # closed by someone; updated_at left alone on purpose
+        change(state, {i["number"]: i for i in state["issues"]})
         with open(self.state, "w") as handle:
             json.dump(state, handle)
-        out = self.apply(good)
+        self.clear_log()
+        return self.apply(good)
+
+    def test_changed_meanwhile_is_skipped(self):
+        def change(state, issues):
+            issues[2]["title"] = "Move me, please"
+            issues[3]["state"] = "closed"
+        out = self.meanwhile(change)
         self.assertEqual(self.code, 1, out)
         touched = {c["path"] for c in self.writes()}
         self.assertFalse([p for p in touched if "/issues/2" in p or "/issues/3" in p], touched)
@@ -900,6 +939,78 @@ class Apply(FakeGitHub, unittest.TestCase):
         self.assertIn("#3", out)
         self.assertIn('"Done"', out)
         self.assertEqual(self.github()["milestones"][1]["state"], "open")
+
+    def test_each_kind_of_change_meanwhile_is_skipped(self):
+        kinds = {"body": lambda s, i: i[4].update(body="new body"),
+                 "label": lambda s, i: i[4]["labels"].append({"name": "bug"}),
+                 "milestone": lambda s, i: i[4].update(milestone={"number": 1, "title": "M1 · Old name"}),
+                 "comment": lambda s, i: s["comments"]["4"].append(human_comment(99)),
+                 "triage comment edited": lambda s, i: s["comments"]["4"][1].update(body="**Triage edited by hand"),
+                 "closed": lambda s, i: i[4].update(state="closed")}
+        for name, change in kinds.items():
+            with self.subTest(name):
+                self.setUp()
+                out = self.meanwhile(change)
+                self.assertEqual(self.code, 1, out)
+                self.assertFalse([c for c in self.writes() if "/issues/4" in c["path"]
+                                  or "comments/40" in c["path"]], self.writes())
+                self.assertIn("skipped #4", out)
+                self.assertNotIn("repos/o/n/milestones/2", {c["path"] for c in self.writes()})  # held: a skip
+
+    def test_timestamps_alone_are_no_change(self):
+        out = self.meanwhile(lambda s, i: i[2].update(updated_at="2026-12-17T09:00:00Z"))
+        self.assertEqual(self.code, 0, out + self.err)
+        self.assertIn("repos/o/n/issues/2/labels", {c["path"] for c in self.writes()})
+
+    def test_reference_from_our_comment_is_no_change(self):
+        self.scenario()
+        data = self.stored("ratings.json")
+        data["ratings"]["1"]["importance_why"] = "blocks #2"  # GitHub bumps #2 when the comment lands
+        self.save("ratings.json", data)
+        out = self.approve()
+        self.assertEqual(self.code, 0, out + self.err)
+        self.assertIn("repos/o/n/issues/2/comments", {c["path"] for c in self.writes()})
+
+    def test_milestone_with_open_issues_stays_open(self):
+        def change(state, issues):
+            state["issues"].append(dict(issue(9, title="Filed later"), milestone={"number": 2, "title": "Done"}))
+        out = self.meanwhile(change)
+        self.assertEqual(self.code, 1, out)
+        self.assertNotIn(("PATCH", "repos/o/n/milestones/2"), [(c["method"], c["path"]) for c in self.writes()])
+        self.assertIn('"Done"', out)
+
+    def test_copied_marker_is_not_overwritten(self):
+        one = issue(1)
+        copied = dict(triage_comment(10, one), body="As noted:\n" + triage_comment(10, one)["body"])
+        self.run_fetch([one], {1: [copied]})
+        self.rate({1: {}})
+        out = self.approve()
+        self.assertEqual(self.code, 0, out + self.err)
+        self.assertEqual([(c["method"], c["path"]) for c in self.writes()][-1], ("POST", "repos/o/n/issues/1/comments"))
+        self.assertEqual(self.github()["comments"]["1"][0]["body"], copied["body"])
+
+    def test_bad_pause_is_refused(self):
+        self.scenario()
+        for value in ("-1", "nan", "inf"):
+            done = subprocess.run([sys.executable, SCRIPT, "apply", "--dir", self.out, "--pause", value],
+                                  capture_output=True, env=self.env(), check=False)
+            self.assertEqual(done.returncode, 2, value)
+
+    def test_failed_read_did_not_reach_github(self):
+        self.scenario(fail_get="repos/o/n/issues/2")
+        out = self.approve()
+        self.assertEqual(self.code, 1, out)
+        self.assertIn("Not done", out)
+        self.assertNotIn("reached GitHub", out)
+
+    def test_list_shows_the_comment_exactly(self):
+        self.scenario()
+        listing, good = self.listing()
+        self.apply(good)
+        self.assertEqual(self.code, 0, self.err)
+        body = self.github()["comments"]["2"][0]["body"]
+        self.assertEqual([l for l in body.split("\n") if l != l.rstrip()], [])
+        self.assertIn("\n".join(("      " + l) if l else "" for l in body.split("\n")), listing)
 
     def test_second_apply_with_same_id_writes_nothing(self):
         self.scenario()

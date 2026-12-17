@@ -10,13 +10,16 @@ Fixture: {"repo": "o/n", "private": false, "push": true, "labels": [...], "miles
           "issues": [...], "comments": {"<issue number>": [...]},
           "fail_on_write": N (optional: the Nth write fails with HTTP 502),
           "garble_on_write": N (optional: the Nth write succeeds but prints unreadable output),
-          "hollow_on_write": N (optional: the Nth write succeeds but answers {})}
+          "hollow_on_write": N (optional: the Nth write succeeds but answers {}),
+          "fail_get": PATH (optional: a GET of exactly this path fails with HTTP 502)}
 Supported: gh api [-X METHOD] [--input FILE|-] [-f key=value] [-F key=typed] PATH.
-GET: the repo, labels, milestones (state, default open), issues (state, default open, pull requests
-included, like GitHub), one issue, issue comments; lists paged by per_page and page.
+GET: the repo, labels, milestones (state, default open), one milestone (with open_issues), issues
+(state, default open, pull requests included, like GitHub), one issue, issue comments, one comment;
+lists paged by per_page and page.
 Writes behave like GitHub where it matters: POST labels to an issue adds, DELETE of a label the issue
 lacks is 404, creating a label or milestone that exists is 422, every issue write bumps updated_at,
-new comments get a higher id and the association OWNER, closed issues drop out of state=open.
+new comments get a higher id and the association OWNER and bump every issue they name as #N (as a
+cross-reference does), closed issues drop out of state=open.
 Any other route fails loudly (exit 3), so an unexpected request (a PUT, say) can never pass unseen.
 """
 import json
@@ -89,9 +92,19 @@ def read_route(state, path, query):
         return paged(by_state(state["milestones"], query, "open"), query)
     if path == prefix + "/issues":
         return paged([serve_issue(state, i) for i in by_state(state["issues"], query, "open")], query)
+    found = re.fullmatch(re.escape(prefix) + r"/milestones/([0-9]+)", path)
+    if found:
+        mile = next((m for m in state["milestones"] if m["number"] == int(found.group(1))), None)
+        if mile is None:
+            raise GitHubError(404, "Not Found")
+        return dict(mile, open_issues=len([i for i in state["issues"] if i.get("state", "open") == "open"
+                                           and (i.get("milestone") or {}).get("number") == mile["number"]]))
     found = re.fullmatch(re.escape(prefix) + r"/issues/([0-9]+)", path)
     if found:
         return serve_issue(state, find_issue(state, found.group(1)))
+    found = re.fullmatch(re.escape(prefix) + r"/issues/comments/([0-9]+)", path)
+    if found:
+        return find_comment(state, found.group(1))[2]
     found = re.fullmatch(re.escape(prefix) + r"/issues/([0-9]+)/comments", path)
     if found:
         return paged(state["comments"].get(found.group(1), []), query)
@@ -191,6 +204,10 @@ def issue_routes(state, method, rest, body):
                    "body": body["body"]}
         state["comments"].setdefault(str(item["number"]), []).append(comment)
         bump(state, item)
+        for named in re.findall(r"#([0-9]+)", body["body"]):
+            other = next((i for i in state["issues"] if i["number"] == int(named)), None)
+            if other is not None and other is not item:
+                bump(state, other)
         return comment
     found = re.fullmatch(r"issues/comments/([0-9]+)", rest)
     if found and method in ("PATCH", "DELETE"):
@@ -260,7 +277,8 @@ def main(argv):
         garble = state.get("garble_on_write") == state["writes"]
         hollow = state.get("hollow_on_write") == state["writes"]
     try:
-        if method != "GET" and state.get("fail_on_write") == state["writes"]:
+        if (method != "GET" and state.get("fail_on_write") == state["writes"]) or (
+                method == "GET" and state.get("fail_get") == path):
             raise GitHubError(502, "Server Error")
         result = read_route(state, path, query) if method == "GET" else write_route(
             state, method, path, json.loads(body) if body else None)
