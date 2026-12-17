@@ -179,34 +179,50 @@ a named cost per week. "Nothing is urgent" is a normal result. And the issues th
 are neither important nor urgent get a recommendation to close, each with a reason
 and a condition for reopening, because that is where a backlog shrinks.
 
-Two views of the same ratings. The matrix is the default (invented repo
-`acme/garden`):
+Two views of the same ratings, shown here as `show` prints them for an invented
+repo `acme/garden`. The matrix is the default:
 
-```
-Now      none
-Next     #4 CSV import (M, M1 · Basics)
-         #7 Sync resumes after sleep (S, M1 · Basics)
-Planned  #3, #8, #11
-Quick    none
-Neither  #2 print view in dark mode: close, reopen when a user asks
+```markdown
+# Matrix on acme/garden
+
+## Now
+- (none)
+
+## Next
+- #4 CSV import · M · M1 · Basics · agent · every later import needs it
+- #7 Sync resumes after sleep · S · M1 · Basics · agent · lost edits
+- #9 Shared lists · M · M2 · Sharing · agent · asked for most
+
+## Planned
+- #12 Invite by link · S · M2 · Sharing · waiting for #9 · follows shared lists
+- #3 Offline mode · L · M2 · Sharing · agent · helps on trains
+- #11 Setup guide · S · Docs · agent · new users get stuck
+
+## Quick
+- (none)
+
+## Neither
+- #2 Print view in dark mode · S · no milestone · agent · dark mode users print rarely · close: no request in ten months · reopen when: a user asks
 ```
 
 The story map, on request, puts the stages (milestones) side by side from left to
-right, and hangs the issues below them:
+right, themes after them, and hangs the issues below them, one row per quadrant:
 
-```
-M1 · Basics            M2 · Sharing           Themes
-#4 CSV import          #9 Shared lists        #11 Docs
-#7 Sync resumes        #12 Invite by link
-```
+| | M1 · Basics | M2 · Sharing | Docs | No milestone |
+| --- | --- | --- | --- | --- |
+| Now |  |  |  |  |
+| Planned | #4 CSV import (M)<br>#7 Sync resumes after sleep (S) | #9 Shared lists (M)<br>#12 Invite by link (S)<br>#3 Offline mode (L) | #11 Setup guide (S) |  |
+| Quick |  |  |  |  |
+| Neither |  |  |  | #2 Print view in dark mode (S) |
 
 How it stays safe:
 
 - Nothing is written before you say yes. You see the list of changes first, and
   can answer "yes, but not 12".
-- What is written is exactly the list you approved. If anything changed since,
-  the write is refused and you are asked again.
-- Each write prints the line that undoes it.
+- What is written is exactly the list you approved. If the list itself changed,
+  nothing is written. An issue that changed on GitHub since the look is skipped
+  and reported; the rest of the list is written.
+- Each write prints the line that undoes it, and saves it in an undo file.
 
 Its memory is one comment per issue, holding the ratings and the reasons. In a
 public repo those reasons are public: the skill says so before it asks. Later runs
@@ -273,9 +289,9 @@ across many projects. Expect the wording to keep moving once it meets real work.
 author's projects, but by nobody else yet. It names the models `opus` and `sonnet`
 for its subagents.
 
-`eisenhower-triage` is new. It was tested against an invented repo and a fake
-GitHub, and it has been used by nobody but its author so far. It has not yet run
-on a real repo, so expect the wording and the rating rules to move.
+`eisenhower-triage` is new. So far it has run only against an invented repo and
+a fake GitHub, not yet on a real repo, so expect the wording and the rating rules
+to move.
 
 ## License
 
