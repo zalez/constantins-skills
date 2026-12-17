@@ -166,9 +166,20 @@ def well_formed(marker: dict) -> bool:
                  or (isinstance(marker["recheck"], str) and DATE.match(marker["recheck"]))))
 
 
+def reopened(marker) -> bool:
+    """An open issue whose comment says close or done was reopened, by a person or because a run
+    stopped before closing it; either way the old verdict no longer holds."""
+    return marker is not None and well_formed(marker) and marker.get("verdict") in ("close", "done")
+
+
+def forget_verdict(rating) -> None:
+    if isinstance(rating, dict):
+        rating.update(verdict=None, verdict_why=None, reopen_when=None)
+
+
 def triage_state(issue: dict, comments: list, marker, marker_id, today: str, ours=frozenset(),
                  expected=frozenset()) -> str:
-    """new, changed, corrected, recheck or unchanged; the first that matches. `ours` holds the scheme's
+    """new, changed, corrected, reopened, recheck or unchanged; the first that matches. `ours` holds the scheme's
     label names in lower case, when a kept ratings.json tells them: one of them on the issue but not
     in the comment was set by hand, unless it is one of `expected`, the labels the kept rating sets
     (our own run added it and stopped before the comment)."""
@@ -184,6 +195,8 @@ def triage_state(issue: dict, comments: list, marker, marker_id, today: str, our
     ours_done = bool(expected) and set(expected) <= present  # our run set the kept rating's labels
     if (not stored <= present and not ours_done) or (present & set(ours)) - stored - set(expected):
         return "corrected"
+    if reopened(marker):
+        return "reopened"
     if marker.get("recheck") is not None and marker["recheck"] <= today:
         return "recheck"
     return "unchanged"
@@ -210,7 +223,7 @@ def collect(repo: str, today: str, hand=lambda number: (frozenset(), frozenset()
         item = {"number": raw["number"], "title": raw["title"], "body": raw.get("body"),
                 "labels": [l["name"] for l in raw.get("labels", [])],
                 "milestone": (raw.get("milestone") or {}).get("title"),
-                "updated_at": raw.get("updated_at"), "html_url": raw.get("html_url"),
+                "updated_at": raw.get("updated_at"), "created_at": raw.get("created_at"), "html_url": raw.get("html_url"),
                 "state": raw.get("state", "open"), "comments": comments, "comment_count": len(comments)}
         item["marker"], item["marker_comment_id"] = trusted_marker(comments)
         item["triage_state"] = triage_state(item, comments, item["marker"], item["marker_comment_id"], today,
@@ -230,6 +243,8 @@ def draft_ratings(data: dict) -> dict:
             rating = {k: v for k, v in item["marker"].items() if k not in STORED_ONLY}
             rating["milestone"] = item["milestone"]
             ratings[str(item["number"])] = rating
+            if reopened(item["marker"]):
+                forget_verdict(rating)
     scheme = {"importance": {l: "importance: " + l for l in LEVELS},
               "urgency": {l: "urgency: " + l for l in LEVELS},
               "size": {s: "size: " + s for s in ("S", "M", "L")}, "replaces": []}
@@ -287,6 +302,9 @@ def merge_ratings(old: dict, draft: dict, data: dict, previous) -> tuple:
     for rating in kept.values():  # overrule answers one list only
         if isinstance(rating, dict):
             rating.pop("overrule", None)
+    for item in data["issues"]:  # a reopened issue is closed again only on a fresh decision
+        if str(item["number"]) in kept and reopened(item["marker"]):
+            forget_verdict(kept[str(item["number"])])
     added = {n: r for n, r in draft["ratings"].items() if n not in kept}
     dropped = len(old["ratings"]) - len(kept)
     old["ratings"] = dict(kept, **added)
@@ -511,7 +529,8 @@ def issue_errors(item: dict, rating: dict, scheme: dict, ratings: dict, issues: 
     for name in item.get("labels", []):
         scale, level = levels.get(name.lower(), (None, None))
         if scale and name.lower() not in stored and rating.get(scale) != level:
-            errors.append("label %r was set by hand; rate it so, ask the user, or set overrule (true) "
+            errors.append("label %r was set by hand, or by a run that stopped early; rate it so, ask the user, "
+                          "or set overrule (true) "
                           "if the user wants it removed" % name)
     return errors
 
@@ -682,13 +701,15 @@ def moved(items: list) -> list:
 
 
 def render_matrix(items: list) -> list:
+    done = [i for i in items if i["rating"]["verdict"] == "done"]  # to be closed as completed
+    items = [i for i in items if i["rating"]["verdict"] != "done"]
     plan = [i for i in items if i["quadrant"] == "plan"]
     nxt = [i for i in plan if i["rating"]["who"] != "waiting" and not i["later"]][:NEXT_MAX]
     chosen = {i["number"] for i in nxt}
     groups = [("Now", [i for i in items if i["quadrant"] == "now"], True), ("Next", nxt, False),
               ("Planned", [i for i in plan if i["number"] not in chosen], False),
               ("Quick", [i for i in items if i["quadrant"] == "quick"], False),
-              ("Neither", [i for i in items if i["quadrant"] == "neither"], False)]
+              ("Neither", [i for i in items if i["quadrant"] == "neither"], False), ("Done", done, False)]
     out = []
     for heading, members, now in groups:
         out += ["", "## " + heading] + ([line(i, now) for i in members] or ["- (none)"])
@@ -706,7 +727,8 @@ def render_map(items: list, ratings: dict) -> list:
             here = [i for i in items if i["quadrant"] == name and i["milestone"] is mile]
             cells.append("<br>".join("#%d %s (%s)%s" % (
                 i["number"], cell(short(i["title"])), i["rating"]["size"] + (", " + LEFT_ALONE if i["rating"]["skip"] else ""),
-                " → " + i["rating"]["verdict"] if i["rating"]["verdict"] in CLOSE_AS else "") for i in here))
+                " → " + i["rating"]["verdict"] if i["rating"]["verdict"] in CLOSE_AS and not i["rating"]["skip"] else "")
+                for i in here))
         out.append("| %s | %s |" % (label, " | ".join(cells)))
     return out
 
@@ -761,8 +783,10 @@ def reading_list(data: dict) -> str:
             rest.append("- #%d %s" % (i["number"], clean(i["title"])))
             continue
         out += ["", "## #%d %s" % (i["number"], clean(i["title"])),
-                "state %s · labels %s · milestone %s" % (i["triage_state"], clean(", ".join(i["labels"]) or "none"),
-                                                        clean(i["milestone"] or "none")), ""] + quoted(i["body"])
+                "state %s · labels %s · milestone %s · created %s · updated %s" % (
+                    i["triage_state"], clean(", ".join(i["labels"]) or "none"), clean(i["milestone"] or "none"),
+                    clean((i.get("created_at") or "unknown")[:10]), clean((i.get("updated_at") or "unknown")[:10])),
+                ""] + quoted(i["body"])
         for c in i["comments"]:
             out += ["", "### comment %d by %s (%s)" % (c["id"], clean(c["author"]), clean(c["association"])), ""]
             out += quoted(c["body"])
@@ -830,7 +854,8 @@ def visible_text(rating: dict, labels: list, date: str) -> str:
     r = rating
     urgency = [named("Urgency", labels[1]), readable(r["urgency_why"]), "due " + r["due"] if r["due"] else "",
                "costs %s a week" % readable(r["weekly_cost"]) if has_cost(r["weekly_cost"]) else ""]
-    lines = [TRIAGE_START + "%s: %s**" % (date, dict(ROWS)[quadrant(r["importance"], r["urgency"])]), "",
+    heading = "Done" if r["verdict"] == "done" else dict(ROWS)[quadrant(r["importance"], r["urgency"])]
+    lines = [TRIAGE_START + "%s: %s**" % (date, heading), "",
              "- %s · %s" % (named("Importance", labels[0]), readable(r["importance_why"])),
              "- " + " · ".join(p for p in urgency if p),
              "- " + named("Size", labels[2]),
@@ -986,12 +1011,13 @@ def summary(plan: dict) -> str:
     def count(n, what):
         return "%d %s" % (n, what % ("" if n == 1 else "s")) if n else ""
     changed = plan["issues"]
-    detail = ["%d %s" % (len([c for c in changed if test(c)]), word) for test, word in (
-        (lambda c: c["add"] or c["remove"], "labelled"), (lambda c: c["milestone"], "moved"),
-        (lambda c: c["comment"], "commented"), (lambda c: c["close"], "closed")) if any(test(c) for c in changed)]
+    detail = ", ".join("%d %s" % (len([c for c in changed if test(c)]), word) for test, word in (
+        (lambda c: c["comment"], "commented"), (lambda c: c["add"] or c["remove"], "relabelled"),
+        (lambda c: c["milestone"], "moved"), (lambda c: c["close"], "closed")) if any(test(c) for c in changed))
+    if changed and len(changed) != len([c for c in changed if c["comment"]]):  # the total adds something
+        detail = count(len(changed), "issue%s changed") + ": " + detail
     parts = [count(len(plan["labels"]), "label%s created"), count(len(plan["create"]), "milestone%s created"),
-             count(len(plan["update"]), "milestone%s updated"), count(len(plan["close"]), "milestone%s closed"),
-             count(len(changed), "issue%s changed") + (" (%s)" % ", ".join(d for d in detail if d) if changed else "")]
+             count(len(plan["update"]), "milestone%s updated"), count(len(plan["close"]), "milestone%s closed"), detail]
     return "Summary: " + ", ".join(p for p in parts if p)
 
 

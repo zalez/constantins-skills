@@ -26,6 +26,7 @@ RATING = {"importance": "high", "importance_why": "core", "urgency": "low", "urg
 def issue(number, title="Title", body="Body", labels=SET_LABELS, milestone=None):
     return {"number": number, "title": title, "body": body, "state": "open",
             "labels": [{"name": n} for n in labels], "updated_at": "2026-12-01T10:00:00Z",
+            "created_at": "2026-11-02T09:00:00Z",
             "html_url": "https://example.test/o/n/issues/%d" % number,
             "milestone": milestone}
 
@@ -193,7 +194,7 @@ class Fetch(FakeGitHub, unittest.TestCase):
         self.assertEqual(item["marker"]["quadrant"], "plan")
         self.assertEqual(item["comments"][0]["association"], "OWNER")
         self.assertEqual(sorted(item), sorted(["number", "title", "body", "labels", "milestone", "updated_at",
-                                               "comment_count",
+                                               "comment_count", "created_at",
                                                "html_url", "state", "triage_state", "comments", "marker",
                                                "marker_comment_id"]))
         ratings = self.stored("ratings.json")
@@ -314,6 +315,21 @@ class Fetch(FakeGitHub, unittest.TestCase):
         self.run_fetch([one], {1: [triage_comment(10, one)]})  # ratings.json kept: its scheme tells
         self.assertEqual(self.states(), {1: "corrected"})
 
+    def test_reopened_issue_loses_its_verdict(self):
+        closing = dict(verdict="close", verdict_why="nobody asked", reopen_when="a user asks")
+        done = dict(verdict="done", verdict_why="shipped", reopen_when=None)
+        one, two, three = issue(1), issue(2), issue(3, title="Old")
+        comment = triage_comment(30, three, **closing)
+        three["title"] = "New"  # changed and reopened: changed wins, the verdict goes all the same
+        self.run_fetch([one, two, three], {1: [triage_comment(10, one, **closing)],
+                                           2: [triage_comment(20, two, **done)], 3: [comment]})
+        self.assertEqual(self.states(), {1: "reopened", 2: "reopened", 3: "changed"})
+        drafted = self.stored("ratings.json")["ratings"]
+        for number in ("1", "2", "3"):
+            self.assertEqual([drafted[number][k] for k in ("verdict", "verdict_why", "reopen_when")], [None] * 3)
+        with open(os.path.join(self.out, "issues.md"), encoding="utf-8") as handle:
+            self.assertIn("## #1 ", handle.read())
+
     def test_issues_md_holds_what_needs_reading(self):
         new = issue(1, title="Needs reading", body="The body text")
         same = issue(2, title="Already rated", body="Hidden body")
@@ -321,7 +337,8 @@ class Fetch(FakeGitHub, unittest.TestCase):
         self.run_fetch([new, same], {1: [comment], 2: [triage_comment(20, same)]})
         with open(os.path.join(self.out, "issues.md"), encoding="utf-8") as handle:
             text = handle.read()
-        for expected in ("#1", "Needs reading", "new", "The body text", "A drive-by report", "someone", "NONE"):
+        for expected in ("#1", "Needs reading", "new", "The body text", "A drive-by report", "someone", "NONE",
+                         "created 2026-11-02", "updated 2026-12-01"):
             self.assertIn(expected, text)
         self.assertIn("#2 Already rated", text)
         self.assertNotIn("Hidden body", text)
@@ -673,9 +690,14 @@ class Show(unittest.TestCase):
 
     def test_done_verdict(self):
         self.add(1, verdict="done", verdict_why="shipped in a1b2c3")  # any quadrant
-        self.add(2, importance="low", urgency="low", verdict="done", verdict_why="fixed by #1")
+        self.add(2, importance="low", urgency="low", verdict="done", verdict_why="fixed elsewhere")
         self.assertEqual(self.errors(), [])
-        self.assertIn("done: shipped in a1b2c3", self.show())
+        out = self.show()
+        self.assertEqual(self.numbers(self.section(out, "Done")), [1, 2])
+        self.assertIn("done: shipped in a1b2c3", self.section(out, "Done")[0])
+        self.assertEqual(self.numbers(self.section(out, "Next") + self.section(out, "Neither")), [])
+        heading = triage.visible_text(dict(RATING, verdict="done", verdict_why="x"), list(SET_LABELS), TODAY)
+        self.assertEqual(heading.splitlines()[0], "**Triage %s: Done**" % TODAY)
         self.expect("done without evidence", lambda s: s.rated["1"].update(verdict="done"), "verdict_why", "#1")
         self.expect("done with reopen_when", lambda s: s.rated["1"].update(
             verdict="done", verdict_why="x", reopen_when="later"), "reopen_when", "#1")
@@ -701,6 +723,8 @@ class Show(unittest.TestCase):
         self.assertTrue(cut.endswith("…") and len(cut) <= 40, cut)
         self.assertIn("#3 Title (M) → done", row)
         self.assertIn("#2 Title (M) → close", out)
+        self.rated["3"]["skip"] = True
+        self.assertIn("#3 Title (M, left alone) |", self.show("map"))
 
     def test_label_set_by_hand(self):
         marker = dict(RATING, quadrant="plan", labels=list(SET_LABELS), content="x", seen=0)
@@ -714,7 +738,8 @@ class Show(unittest.TestCase):
         self.issues[4]["labels"] = ["importance: low", "urgency: high"]  # no triage comment: nothing to compare
         errors = self.errors()
         self.assertEqual([e.split(":")[0] for e in errors], ["#1", "#2"], errors)
-        self.assertTrue(all("set by hand" in e and "importance: medium" in e.lower() for e in errors), errors)
+        self.assertTrue(all("set by hand" in e and "importance: medium" in e.lower() and "stopped early" in e
+                            for e in errors), errors)
         self.rated["1"]["importance"] = self.rated["2"]["importance"] = "medium"
         self.assertEqual(self.errors(), [])
 
@@ -907,8 +932,11 @@ class Apply(FakeGitHub, unittest.TestCase):
         lines = out.rstrip("\n").splitlines()
         self.assertEqual(lines[-1], "Change list id: " + good)
         self.assertEqual(lines[-2], "Summary: 3 labels created, 1 milestone created, 1 milestone updated, "
-                                    "1 milestone closed, 4 issues changed (4 labelled, 1 moved, 4 commented, "
-                                    "1 closed)")
+                                    "1 milestone closed, 4 commented, 4 relabelled, 1 moved, 1 closed")
+        plan = {"labels": [], "create": [], "update": [], "close": [], "issues": [
+            {"add": [], "remove": ["x"], "milestone": None, "comment": None, "close": None},
+            {"add": ["y"], "remove": [], "milestone": None, "comment": {"body": "b"}, "close": None}]}
+        self.assertEqual(triage.summary(plan), "Summary: 2 issues changed: 1 commented, 2 relabelled")
         issues, ratings = self.stored("issues.json"), self.stored("ratings.json")
         self.assertNotIn("Summary", triage.render(triage.build_plan(issues, ratings)))
 
@@ -1301,6 +1329,25 @@ class Apply(FakeGitHub, unittest.TestCase):
                 self.approve()
                 again = self.run_cmd()
                 self.assertIn("#4\tunchanged", again.stdout.decode("utf-8"))
+
+    def test_reopened_in_reused_dir_loses_its_verdict(self):
+        for verdict in ("close", "done"):
+            with self.subTest(verdict=verdict):
+                self.setUp()
+                self.scenario(fail_on_write=15)  # #3's comment is posted, its close fails
+                if verdict == "done":
+                    data = self.stored("ratings.json")
+                    data["ratings"]["3"].update(verdict="done", verdict_why="shipped", reopen_when=None)
+                    self.save("ratings.json", data)
+                self.approve()
+                self.assertEqual(self.code, 1)
+                again = self.run_cmd()
+                self.assertIn("#3\treopened", again.stdout.decode("utf-8"))
+                kept = self.stored("ratings.json")["ratings"]["3"]
+                self.assertEqual([kept[k] for k in ("verdict", "verdict_why", "reopen_when")], [None] * 3)
+                out = self.apply()
+                self.assertEqual(self.code, 1, out)  # Neither needs a fresh verdict
+                self.assertIn("#3", out)
 
     def test_label_removed_by_hand_in_reused_dir_is_a_correction(self):
         self.scenario()
