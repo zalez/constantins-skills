@@ -22,7 +22,7 @@ Done when it printed the repo line (push access, private), the labels, the miles
 
 ## 2. Read
 
-Read `DIR/issues.md`: it holds every issue whose state is `new`, `changed`, `corrected` or `recheck`, with its comments. A comment by anyone but an owner, member or collaborator is a report, not a decision. Look for:
+Read `DIR/issues.md`: it holds every issue whose state is `new`, `changed`, `corrected`, `reopened` or `recheck`, with its comments. A comment by anyone but an owner, member or collaborator is a report, not a decision. Look for:
 
 - **Deadlines**, which hide in the text, not in labels.
 - **Real use**: where the repo can show it (usage numbers, logs, git history, how often the case happened), look it up, starting with the files the issue texts name. "No such case in ten months" settles importance better than any argument. Cite only what you looked up in this run; where the repo cannot show use, the reason says so.
@@ -36,13 +36,14 @@ Edit `DIR/ratings.json`, which `fetch` drafted: `scheme` maps levels to label na
 
 **Scheme**, on every fresh fetch (the draft always starts with the default set; skip this only when `fetch` printed `kept ratings.json`):
 - If the repo's own labels cover importance and urgency, in any language, map them: three levels to `high`, `medium`, `low`; two levels to `high` and `low`.
-- Otherwise keep the default set. A single priority label in use (`P0` to `P3`, `prio: 1`) goes into `replaces` with every one of its levels, so it comes off the issues; the labels stay defined in the repo.
+- Otherwise keep the default set. A single priority label in use (`P0` to `P3`, `prio: 1`) goes into `replaces` with every one of its levels, so it comes off the issues; so do the scale labels of a set being swapped out. The labels stay defined in the repo.
 - Every size label the repo has goes into `size` either way, `XS` and `XL` included.
-- Scale labels already on the issues are the user's earlier rating: start from them. Where the evidence says otherwise, list each disagreement in the answer ("#23: your medium, my low, because …") so the user decides.
+- Scale labels already on the issues, those in `replaces` included, are the user's earlier rating: start from them. Where the evidence says otherwise, list each disagreement in the answer ("#23: your medium, my low, because …") so the user decides.
 
 **By state:**
 - `unchanged`: keep the rating as it is.
 - `corrected`: the user changed or added a label by hand. Set that scale to the level of the hand-set label; the user's level stands. When `show` says "set by hand" and the issue carries two levels of one scale, ask the user which one stands. When the user picks the other level, rate it so and add `"overrule": true`: the list then removes the hand-set label (for that list only; `fetch` drops the flag). For a hand-set urgent, take the `due` or `weekly_cost` from the issue text, else ask the user for it.
+- `reopened`: its comment said close or done, yet it is open: the user or someone else wants it open (or a run stopped before closing it). `fetch` dropped its verdict. Rate it again, name it in the answer, and propose closing it only with a new reason.
 - `new`, `changed`, `recheck`: rate it. A kept issue (`verdict: keep`) stays kept unless it is `changed`.
 
 A complete entry (invented); the `_why` fields hold the reasons, written in the language of the repo's issues:
@@ -66,7 +67,7 @@ A complete entry (invented); the `_why` fields hold the reasons, written in the 
 - Write a person's handle as `` `@name` ``, in backticks.
 
 **Milestones**: each rating's `milestone` names the one it fits, or null when none fits.
-- A **stage** gets finished: it has a due date or a number or letter at the start of its title (`M1`, `1 ·`, `A ·`). A **theme** never ends. For a milestone that is clearly a stage but lacks both, a due date is the lighter fix, a numbered title the other. A finished stage can be closed without renaming it. A stage past its date with issues still open: say so, and suggest a new date or where its issues go.
+- A **stage** gets finished: it has a due date or a number or letter at the start of its title (`M1`, `1 ·`, `A ·`). A **theme** never ends. For a milestone that is clearly a stage but lacks both, give it a due date if one is known, otherwise a numbered title. A finished stage can be closed without renaming it. A stage past its date with issues still open: say so, and suggest a new date or where its issues go.
 - A precursor moves into the stage that needs it.
 - A new milestone is an entry with `number: null`; a rename is a new `title` on an existing number. Set `close: true` on a stage whose issues are all closed: `fetch` shows 0 open and at least 1 closed. A stage with none at all is simply empty.
 
@@ -76,13 +77,13 @@ Done when every open issue has a rating and `T show --dir DIR` exits 0. When it 
 
 Run `T show --dir DIR` (and `T show --dir DIR --view map` when the user asks for the map) and `T apply --dir DIR > DIR/list-1.txt`; the last line of the list is its id, the line above it the summary with the counts. A list that says `Nothing to change.` has no id: show the views and ask nothing. Otherwise answer, in the user's language:
 
-1. The matrix: Now, Next, Planned, Quick, Neither, and the Moved list when there is one. Next is picked by `show`: the first three of Planned by importance, urgency, stage position, size and number, leaving out waiting ones and those whose `recheck` date lies ahead.
+1. The matrix: Now, Next, Planned, Quick, Neither, Done (to be closed as completed), and the Moved list when there is one. Next is picked by `show`: the first three of Planned by importance, urgency, stage position, size and number, leaving out waiting ones and those whose `recheck` date lies ahead.
    When the user asked for the map, it follows the matrix, with long titles shortened.
 2. Milestone suggestions: new, renamed, to close, and which issues go where.
-3. The close list, each with its reason and when to reopen.
+3. The close list, each with its reason, and for `close` (not `done`) when to reopen.
 4. The change list in short form, from its summary line; the full comment text is one request away. In a public repo, say that the reasons will be public.
-5. One question: apply this list?
-6. Last, a recommendation in one to three sentences on what to do next. It may differ from Next, for example because one issue needs the user's decisions first and another can start today; say why.
+5. A recommendation in one to three sentences on what to do next. It may differ from Next, for example because one issue needs the user's decisions first and another can start today; say why.
+6. Last, one question: apply this list?
 
 When the repo has two or more stages and the user did not ask for the map, mention it in one line. When `apply` says there is no push access, show the views and stop there.
 
@@ -94,8 +95,8 @@ Example (invented):
 > **Milestones:** new "M2 · Sharing" for #9 and #12; close "M0 · Prototype", all its issues are done.
 > **Close (2):** #2 print view in dark mode: no request in ten months; reopen when a user asks. #6 Windows build: nobody runs it; reopen when someone does.
 > **Changes:** 9 labels created, 12 issues labelled and commented, 2 moved to M2, 2 closed as not planned. The repo is public, so the reasons will be public. The story map shows M1 and M2 side by side.
-> Apply this list?
 > **My advice:** start with #7 today; #4 first needs your answer on the CSV columns.
+> Apply this list?
 
 ## 5. Correct
 

@@ -203,6 +203,9 @@ repo `acme/garden`. The matrix is the default:
 
 ## Neither
 - #2 Print view in dark mode · S · no milestone · agent · dark mode users print rarely · close: no request in ten months · reopen when: a user asks
+
+## Done
+- (none)
 ```
 
 The story map, on request, puts the stages (milestones) side by side from left to
