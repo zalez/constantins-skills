@@ -1,0 +1,10 @@
+{
+  "name": "eisenhower-triage",
+  "description": "Rate a GitHub repo's open issues by importance and urgency, suggest milestones, recommend closing what is neither, and write labels only after a yes",
+  "version": "0.1.0",
+  "author": { "name": "Constantin Gonzalez", "email": "constantin@glez.de" },
+  "homepage": "https://github.com/zalez/constantins-skills",
+  "repository": "https://github.com/zalez/constantins-skills",
+  "license": "BSD-3-Clause",
+  "keywords": ["skills", "claude-code", "github", "issues", "triage", "eisenhower"]
+}

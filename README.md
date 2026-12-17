@@ -13,6 +13,7 @@ Add the marketplace once, then enable only the plugins you want:
 /plugin install prompting@constantins-skills
 /plugin install decision-velocity@constantins-skills
 /plugin install coding-workflow@constantins-skills
+/plugin install eisenhower-triage@constantins-skills
 ```
 
 Plugins are grouped by theme rather than shipped as one bundle, because
@@ -160,6 +161,61 @@ Both are shortened versions of the skills of the same name in
 [superpowers-extended-cc](https://github.com/pcvelz/superpowers). If you have
 superpowers installed, the two sets claim the same jobs: turn one of them off.
 
+### eisenhower-triage
+
+A backlog only grows. Nobody closes an issue that might matter someday, so after a
+year the list is long and nobody can say what to do next. And the request that
+fixes it ("go through the open issues and tell me what matters") gets typed again
+in every repo.
+
+**eisenhower-triage** — one run rates every open issue of a GitHub repo twice:
+how bad would it be never to do it (importance), and what does each week of
+waiting cost (urgency). It suggests a milestone for each issue, recommends closing
+what is neither important nor urgent, and shows you the result. A small script
+reads and writes GitHub through `gh api`; Claude does the judging.
+
+What sets it apart from a priority label: **urgent needs proof**, either a date or
+a named cost per week. "Nothing is urgent" is a normal result. And the issues that
+are neither important nor urgent get a recommendation to close, each with a reason
+and a condition for reopening, because that is where a backlog shrinks.
+
+Two views of the same ratings. The matrix is the default (invented repo
+`acme/garden`):
+
+```
+Now      none
+Next     #4 CSV import (M, M1 · Basics)
+         #7 Sync resumes after sleep (S, M1 · Basics)
+Planned  #3, #8, #11
+Quick    none
+Neither  #2 print view in dark mode: close, reopen when a user asks
+```
+
+The story map, on request, puts the stages (milestones) side by side from left to
+right, and hangs the issues below them:
+
+```
+M1 · Basics            M2 · Sharing           Themes
+#4 CSV import          #9 Shared lists        #11 Docs
+#7 Sync resumes        #12 Invite by link
+```
+
+How it stays safe:
+
+- Nothing is written before you say yes. You see the list of changes first, and
+  can answer "yes, but not 12".
+- What is written is exactly the list you approved. If anything changed since,
+  the write is refused and you are asked again.
+- Each write prints the line that undoes it.
+
+Its memory is one comment per issue, holding the ratings and the reasons. In a
+public repo those reasons are public: the skill says so before it asks. Later runs
+only rate what is new or changed; a label you change by hand counts as a
+correction and wins.
+
+Needs Python 3.9 or newer and a signed-in `gh`. Without push access it shows the
+views and changes nothing.
+
 ## Why some skills are typed and the others fire on their own
 
 Invocation choice follows **frequency**, with one exception.
@@ -168,6 +224,9 @@ Invocation choice follows **frequency**, with one exception.
 `writing-plans` and `subagent-driven-development` are model-invoked: each fires on
 situations you wouldn't think to name. They pay their description in context in every
 session for that.
+
+`eisenhower-triage` fires on its own for a different reason: people ask for it in
+their own words ("what should I work on next in this repo?"), not by command name.
 
 `consolidating-skill-systems` is user-invoked (`disable-model-invocation: true`):
 a once-a-year exercise you arrive at deliberately. It costs **zero** context and
@@ -213,6 +272,10 @@ across many projects. Expect the wording to keep moving once it meets real work.
 `coding-workflow` has been in use since October 2026 in more than a dozen of its
 author's projects, but by nobody else yet. It names the models `opus` and `sonnet`
 for its subagents.
+
+`eisenhower-triage` is new. It was tested against an invented repo and a fake
+GitHub, and it has been used by nobody but its author so far. It has not yet run
+on a real repo, so expect the wording and the rating rules to move.
 
 ## License
 
