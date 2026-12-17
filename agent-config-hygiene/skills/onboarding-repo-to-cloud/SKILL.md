@@ -21,7 +21,7 @@ Find out the rest yourself before asking. If `.claude/skills/README.md` has a `L
 
 - **The repo:** stack, CI, instruction files, skills already in it, git hooks, and whether it is public. For a new project there is little or nothing yet; ask what it will be, what it will be built with, and whether its GitHub repo will be private. Until you know, treat it as public.
 - **The laptop:** the user-level `CLAUDE.md` and its imports, personal skills, enabled plugins, user-level hooks.
-- **Sources:** for each personal skill you may copy, find where it comes from: a symlink target, a git remote, a note or licence in its folder. Without such a clue, ask the user; a web search by name finds many copies and not the original. Confirm a source by comparing the files with it, and take the commit and licence from there. A skill counts as the user's own work only when they say so.
+- **Sources:** for each personal skill you may copy, find where it comes from: a symlink target, a git remote, a note or licence in its folder. Without such a clue, ask the user; a web search by name finds many copies and not the original. Confirm a source by comparing the files with it, and take the commit and licence from there, plus the branch when it is not the default one. Tell the user when a source exists only on an unmerged branch: once that branch is deleted, the source is gone. A skill counts as the user's own work only when they say so.
 - **The clean run:** run the project's checks in a fresh clone with an empty home folder, keeping only the toolchain: `env -i HOME=<empty folder> PATH="$PATH" <check command>`, plus variables such as `NVM_DIR` that only locate tools. What fails here but passes in the user's checkout depends on this laptop: an AWS profile, a global config file, a tool nobody wrote down.
 - **Habits:** run `python3 scripts/skill_usage.py --repo <path>` from this skill's folder. It counts past skill use, `here` and `everywhere`. Use the script and leave the transcripts themselves unopened: they hold private conversations. `everywhere` shows what the user relies on, and for a new repo it is the only habit there is. Say how far back the counts reach.
 
@@ -97,16 +97,17 @@ Goes into the repo's `CLAUDE.md`, because that is the one file every session rea
 
 ## 4. Hand over
 
-The cloud session sees the setup only once it is in the branch it starts from: tell the user to merge the PR first, or to start the session from that branch. Then give them this prompt for the first session, and stop there:
+The cloud session sees the setup only once it is in the branch it starts from: tell the user to merge the PR first, or to start the session from that branch. Then give them this prompt for the next cloud session, and stop there. Do this after a later run too, unless nothing changed. As the task, propose a small open issue that ends in a PR, because that also shows how the session finishes its work.
 
-> This is the first session in `<owner>/<repo>` after its cloud onboarding. `.claude/skills/README.md` should already exist; if it doesn't, stop and tell me, because this is the wrong repo or branch. List the project's skills and run <the check commands>. If a tool is missing, follow the install note in `CLAUDE.md` and try again. Add what is still missing or broken to the Observations. Then start on <first task>.
+> This is the first session in `<owner>/<repo>` after its cloud <onboarding | review>. `.claude/skills/README.md` should already exist; if it doesn't, stop and tell me, because this is the wrong repo or branch. Before you install or change anything, tell me what the start hook printed, which versions of <the pinned tools> you have, and which of the project's skills you can see. Then run <the check commands> exactly as written. If one fails, show me the error before you work around it; if a tool is missing, follow the install note in `CLAUDE.md`. Add what is missing or broken to the Observations. Then do <task> and finish it the way `CLAUDE.md` says. End with a table: each check, pass or fail, and any workaround.
 
 One pass is enough. What it finds is the first input to the upkeep loop, not a failed test to repeat.
 
 ## Later runs
 
 1. Pull the default branch first, because cloud sessions add observations there. Read the observations, the list, and the counts. The counts cover this laptop only, so a skill with zero may still be at work in the cloud: call it "unused" when observations or the repo's work agree.
-2. Recommend in the form of step 2, changes only: **add** (an observed gap, or a better skill found on the web), **update** (the source has moved on since the noted commit; say what changed), **remove** (unused, in the way, or its job is gone). "Nothing to change" is a good result.
+2. Recommend in the form of step 2, changes only: **add** (an observed gap, or a better skill found on the web), **update** (the source has moved on since the noted commit; say what changed. Look on the noted branch, and in the history of the default branch, before you call a source gone), **remove** (unused, in the way, or its job is gone). "Nothing to change" is a good result.
 3. After the yes, write the changes as in step 3, with the same check for a public repo, delete the observations they settle, and set `Last review` to today, also when nothing changed.
+4. [Hand over](#4-hand-over) with the prompt for the next cloud session.
 
 If the observations keep pointing at the laptop's own setup, name the skill for that: `consolidating-skill-systems` when several skills claim one job, `verifying-config-references` when the config names things that are gone.
