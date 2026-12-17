@@ -208,12 +208,12 @@ repo `acme/garden`. The matrix is the default:
 The story map, on request, puts the stages (milestones) side by side from left to
 right, themes after them, and hangs the issues below them, one row per quadrant:
 
-| | M1 · Basics | M2 · Sharing | Docs | No milestone |
+| | M1 · Basics | M2 · Sharing | Theme: Docs | No milestone |
 | --- | --- | --- | --- | --- |
 | Now |  |  |  |  |
 | Planned | #4 CSV import (M)<br>#7 Sync resumes after sleep (S) | #9 Shared lists (M)<br>#12 Invite by link (S)<br>#3 Offline mode (L) | #11 Setup guide (S) |  |
 | Quick |  |  |  |  |
-| Neither |  |  |  | #2 Print view in dark mode (S) |
+| Neither |  |  |  | #2 Print view in dark mode (S) → close |
 
 How it stays safe:
 
