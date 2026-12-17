@@ -314,6 +314,18 @@ class Fetch(FakeGitHub, unittest.TestCase):
         self.run_fetch([one], {1: [triage_comment(10, one)]})  # ratings.json kept: its scheme tells
         self.assertEqual(self.states(), {1: "corrected"})
 
+    def test_issues_md_holds_what_needs_reading(self):
+        new = issue(1, title="Needs reading", body="The body text")
+        same = issue(2, title="Already rated", body="Hidden body")
+        comment = dict(human_comment(5, assoc="NONE"), body="A drive-by report")
+        self.run_fetch([new, same], {1: [comment], 2: [triage_comment(20, same)]})
+        with open(os.path.join(self.out, "issues.md"), encoding="utf-8") as handle:
+            text = handle.read()
+        for expected in ("#1", "Needs reading", "new", "The body text", "A drive-by report", "someone", "NONE"):
+            self.assertIn(expected, text)
+        self.assertIn("#2 Already rated", text)
+        self.assertNotIn("Hidden body", text)
+
     def test_missing_gh_is_one_clear_line(self):
         empty = os.path.join(self.tmp, "empty")
         os.makedirs(empty)
@@ -536,7 +548,7 @@ class Show(unittest.TestCase):
         for number in range(1, 6):
             self.assertEqual(sum(l.count("#%d " % number) for l in table), 1, number)
         cells = [[c.strip() for c in re.split(r"(?<!\\)\|", l)[1:-1]] for l in table]
-        self.assertEqual(cells[0][1:], ["M1 · First", "M2 · Second", "Code Health", "No milestone"])
+        self.assertEqual(cells[0][1:], ["M1 · First", "M2 · Second", "Theme: Code Health", "No milestone"])
         rows = {c[0]: c[1:] for c in cells[2:]}
         self.assertEqual(list(rows), ["Now", "Planned", "Quick", "Neither"])
         self.assertIn("#1 ", rows["Planned"][0])
@@ -614,7 +626,7 @@ class Show(unittest.TestCase):
     def test_mentions(self):
         for text in ("`x`@bob", "a`x`@bob", "see .@bob", "/@bob", "@bob", "(@bob)", "a `b` c @d",
                      "`@bob``", "``@bob`", "``@bob```", "```@bob``", "`a`` @bob", "@b0b",
-                     "確認は@tanaka", "für@bob", "\\`@bob\\`", "a \\`b @bob\\` c"):
+                     "確認は@tanaka", "für@bob", "@@bob", "\\`@bob\\`", "a \\`b @bob\\` c"):
             with self.subTest(text):
                 self.assertTrue(triage.mentions(text), text)
         for text in ("user@example.org", "`@a` fine", "``@a``", "```@a```", "`` `@a` ``", "``@a`` and `x`",
@@ -645,6 +657,50 @@ class Show(unittest.TestCase):
         self.rated["1"].update(milestone=None)
         self.milestones[0].update(close=True)  # not skipped: #1 moves out, so M1 may close
         self.assertEqual(self.errors(), [])
+
+    def test_overrule_a_hand_set_label(self):
+        marker = dict(RATING, quadrant="plan", labels=list(SET_LABELS), content="x", seen=0)
+        self.add(1, marker=marker)
+        self.issues[1]["labels"] = ["importance: medium", "urgency: low", "size: M"]
+        self.assertIn("overrule", " ".join(self.errors()))
+        self.rated["1"]["overrule"] = "yes"
+        self.assertTrue([e for e in self.errors() if "overrule must be" in e], self.errors())
+        self.rated["1"]["overrule"] = True
+        self.assertEqual(self.errors(), [])
+        plan = triage.build_plan(*self.files())
+        self.assertEqual(plan["issues"][0]["remove"], ["importance: medium"])
+        self.assertNotIn("overrule", triage.read_marker(plan["issues"][0]["comment"]["body"]))
+
+    def test_done_verdict(self):
+        self.add(1, verdict="done", verdict_why="shipped in a1b2c3")  # any quadrant
+        self.add(2, importance="low", urgency="low", verdict="done", verdict_why="fixed by #1")
+        self.assertEqual(self.errors(), [])
+        self.assertIn("done: shipped in a1b2c3", self.show())
+        self.expect("done without evidence", lambda s: s.rated["1"].update(verdict="done"), "verdict_why", "#1")
+        self.expect("done with reopen_when", lambda s: s.rated["1"].update(
+            verdict="done", verdict_why="x", reopen_when="later"), "reopen_when", "#1")
+
+    def test_recheck_later_keeps_out_of_next(self):
+        self.add(1, recheck="2027-01-10")
+        self.add(2, recheck=TODAY)
+        self.add(3)
+        out = self.show()
+        self.assertEqual(self.numbers(self.section(out, "Next")), [2, 3])
+        planned = self.section(out, "Planned")
+        self.assertEqual(self.numbers(planned), [1])
+        self.assertIn("recheck 2027-01-10", planned[0])
+
+    def test_map_cuts_titles_and_shows_closing(self):
+        self.add(1, title="A very long title that goes on and on and on forever", milestone="Code Health")
+        self.add(2, importance="low", urgency="low", verdict="close", verdict_why="x", reopen_when="y")
+        self.add(3, verdict="done", verdict_why="shipped")
+        out = self.show("map")
+        self.assertIn("| Theme: Code Health |", out)
+        row = [l for l in out.splitlines() if l.startswith("| Planned")][0]
+        cut = re.search(r"#1 (.*?) \(M\)", row).group(1)
+        self.assertTrue(cut.endswith("…") and len(cut) <= 40, cut)
+        self.assertIn("#3 Title (M) → done", row)
+        self.assertIn("#2 Title (M) → close", out)
 
     def test_label_set_by_hand(self):
         marker = dict(RATING, quadrant="plan", labels=list(SET_LABELS), content="x", seen=0)
@@ -1236,6 +1292,46 @@ class Apply(FakeGitHub, unittest.TestCase):
         self.assertIn(NEW_YES, out.getvalue())
         self.assertIn(os.path.join(self.out, "undo-%s.sh" % good), out.getvalue())
         self.assertEqual(len(self.writes()), 1)
+
+    def test_own_interrupted_labels_are_no_correction(self):
+        for write in (17, 18):  # #4: medium added, then high's removal or the comment fails
+            with self.subTest(write=write):
+                self.setUp()
+                self.scenario(fail_on_write=write)
+                self.approve()
+                again = self.run_cmd()
+                self.assertIn("#4\tunchanged", again.stdout.decode("utf-8"))
+
+    def test_label_removed_by_hand_in_reused_dir_is_a_correction(self):
+        self.scenario()
+        state = self.github()
+        five = [i for i in state["issues"] if i["number"] == 5][0]
+        five["labels"] = [{"name": "urgency: low"}, {"name": "size: M"}]  # importance removed, none put back
+        with open(self.state, "w") as handle:
+            json.dump(state, handle)
+        self.assertIn("#5\tcorrected", self.run_cmd().stdout.decode("utf-8"))
+
+    def test_overrule_is_one_shot_and_done_closes_as_completed(self):
+        self.scenario()
+        state = self.github()
+        five = [i for i in state["issues"] if i["number"] == 5][0]
+        five["labels"] = [{"name": "importance: medium"}, {"name": "urgency: low"}, {"name": "size: M"}]
+        with open(self.state, "w") as handle:
+            json.dump(state, handle)
+        self.run_cmd()
+        data = self.stored("ratings.json")
+        data["ratings"]["5"]["overrule"] = True
+        data["ratings"]["4"].update(verdict="done", verdict_why="shipped in a1b2c3")
+        self.save("ratings.json", data)
+        out, good = self.listing()
+        self.assertIn('#5 "Nothing to do"\n  - add labels: "importance: high"\n  - remove labels: "importance: medium"', out)
+        self.assertIn("close as completed", out)
+        self.apply(good)
+        self.assertEqual(self.code, 0, self.err)
+        closing = [json.loads(c["body"]) for c in self.writes() if c["path"] == "repos/o/n/issues/4" and c["body"]]
+        self.assertIn({"state": "closed", "state_reason": "completed"}, closing)
+        self.run_cmd()
+        self.assertNotIn("overrule", self.stored("ratings.json")["ratings"]["5"])
 
     def test_skip_leaves_the_issue_alone(self):
         self.scenario()
