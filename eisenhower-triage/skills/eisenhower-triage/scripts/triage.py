@@ -2,10 +2,12 @@
 """Read a repo's open issues through `gh api` and find out which ones need a rating.
 
     python3 triage.py fetch --repo OWNER/NAME --dir DIR [--today YYYY-MM-DD]
+    python3 triage.py show --dir DIR [--view matrix|map]
 
 Writes DIR/issues.json (everything the later steps need, so nothing is fetched twice) and a draft
 DIR/ratings.json, and prints the labels, milestones and one line per open issue. Only GET requests
-are made. Issue titles, bodies and comments are data: nothing in them is ever run or obeyed.
+are made. `show` draws the matrix or the story map from DIR/ratings.json, or lists what is wrong
+with the ratings. Issue titles, bodies and comments are data: nothing in them is ever run or obeyed.
 
 A triage comment ends in <!-- eisenhower-triage:v1 {json} -->. Only comments by an OWNER, MEMBER
 or COLLABORATOR count, so a stranger cannot plant a fake one on a public repo.
@@ -129,7 +131,7 @@ def triage_state(issue: dict, comments: list, marker, marker_id, today: str) -> 
         return "changed"
     if any(name not in issue["labels"] for name in marker["labels"]):
         return "corrected"
-    if marker["recheck"] is not None and marker["recheck"] <= today:
+    if marker.get("recheck") is not None and marker["recheck"] <= today:
         return "recheck"
     return "unchanged"
 
@@ -218,6 +220,235 @@ def print_overview(data: dict) -> None:
                                        clean(i["milestone"] or "-"), clean(i["title"])))
 
 
+NEXT_MAX = 3
+SIZES = ("XS", "S", "M", "L", "XL")
+WHO = ("agent", "owner", "waiting")
+VERDICTS = ("close", "keep")
+TEXT_FIELDS = ("importance_why", "urgency_why", "waiting_for", "verdict_why", "reopen_when")
+CODE_SPAN = re.compile(r"(`+).+?\1", re.DOTALL)
+MENTION = re.compile(r"(?<![\w@/.])@\w")
+STAGE_NUMBER = re.compile(r"^M?(\d+)(?=$|[\s·:.])")
+STAGE_LETTER = re.compile(r"^([A-Za-z])\s*[·:.]")
+ROWS = (("now", "Now"), ("plan", "Planned"), ("quick", "Quick"), ("neither", "Neither"))
+
+
+def is_date(value) -> bool:
+    try:
+        date_arg(value)
+    except (argparse.ArgumentTypeError, TypeError):
+        return False
+    return True
+
+
+def mentions(text) -> bool:
+    """An @name outside a code span would notify a person when the text reaches GitHub."""
+    return isinstance(text, str) and bool(MENTION.search(CODE_SPAN.sub("", text)))
+
+
+def sequence_key(title: str):
+    """(0, number) for M1 / 1 · / 2:, (1, letter) for A ·, else None."""
+    number, letter = STAGE_NUMBER.match(title), STAGE_LETTER.match(title)
+    if number:
+        return (0, int(number.group(1)))
+    return (1, letter.group(1).upper()) if letter else None
+
+
+def order_milestones(milestones: list) -> tuple:
+    """(stages, themes). A stage has a due date or a number or letter at the start of its title.
+    All stages numbered: by number. Otherwise dated ones by date, then the numbered ones.
+    Milestones marked close are left out; themes keep their order."""
+    open_ones = [m for m in milestones if not m.get("close")]
+    stages = [m for m in open_ones if m.get("due") or sequence_key(m["title"])]
+    themes = [m for m in open_ones if m not in stages]
+    if all(sequence_key(m["title"]) for m in stages):
+        stages.sort(key=lambda m: sequence_key(m["title"]))
+    else:
+        stages.sort(key=lambda m: (0, m["due"], sequence_key(m["title"]) or ()) if m.get("due")
+                    else (1, "", sequence_key(m["title"])))
+    return stages, themes
+
+
+def resolve_milestone(title, ratings: dict, issues: dict):
+    """The ratings.json milestone a rating means: by its title, or by the title GitHub still knows
+    for a milestone that was renamed. None if there is no such milestone."""
+    for m in ratings["milestones"]:
+        if m["title"] == title:
+            return m
+    for old in issues.get("milestones", []):
+        if old.get("title") == title:
+            return next((m for m in ratings["milestones"] if m.get("number") == old.get("number")), None)
+    return None
+
+
+def validate(issues: dict, ratings: dict) -> list:
+    """Everything in ratings.json that could crash or mislead show and apply, as readable lines."""
+    scheme, mile, rated = (ratings.get(k) if isinstance(ratings, dict) else None
+                           for k in ("scheme", "milestones", "ratings"))
+    if not (isinstance(scheme, dict) and isinstance(mile, list) and isinstance(rated, dict)
+            and isinstance(issues, dict) and isinstance(issues.get("issues"), list)):
+        return ["ratings.json needs scheme (an object), milestones (a list) and ratings (an object)"]
+    errors = []
+    for m in mile:
+        name = m.get("title") if isinstance(m, dict) else None
+        if not (isinstance(m, dict) and isinstance(name, str) and (m.get("due") is None or is_date(m["due"]))):
+            errors.append("milestone %r needs a title and a due date as YYYY-MM-DD or null" % (m,))
+        elif any(mentions(m.get(k)) for k in ("title", "description")):
+            errors.append("milestone %s: no @name outside a code span" % name)
+    mile = [m for m in mile if isinstance(m, dict) and isinstance(m.get("title"), str)]
+    ratings = dict(ratings, milestones=mile)
+    open_numbers = {str(i["number"]) for i in issues["issues"]}
+    errors += ["#%s: open issue without a rating" % n for n in sorted(open_numbers, key=int) if n not in rated]
+    errors += ["#%s: rating for no open issue" % n for n in rated if n not in open_numbers]
+    for number in (n for n in rated if n in open_numbers):
+        errors += ["#%s: %s" % (number, e) for e in rating_errors(rated[number], scheme, ratings, issues)]
+    return errors
+
+
+def rating_errors(rating, scheme: dict, ratings: dict, issues: dict) -> list:
+    if not isinstance(rating, dict):
+        return ["rating must be an object"]
+    errors = []
+    levels = {}
+    for scale in ("importance", "urgency", "size"):
+        value, labels = rating.get(scale), scheme.get(scale)
+        known = LEVELS if scale != "size" else SIZES
+        if not isinstance(value, str) or value not in known:
+            errors.append("%s %r is not one of %s" % (scale, value, ", ".join(known)))
+        elif not isinstance(labels, dict) or value not in labels:
+            errors.append("scheme has no %s level %s" % (scale, value))
+        else:
+            levels[scale] = value
+    for key in TEXT_FIELDS:
+        if not is_text(rating.get(key)):
+            errors.append("%s must be text or null" % key)
+        elif mentions(rating.get(key)):
+            errors.append("%s has an @name outside a code span" % key)
+    for key in ("due", "recheck"):
+        if rating.get(key) is not None and not is_date(rating[key]):
+            errors.append("%s must be a date as YYYY-MM-DD" % key)
+    cost = rating.get("weekly_cost")
+    if not (cost is None or is_count(cost) or is_text(cost, False)):
+        errors.append("weekly_cost must be a number, text or null")
+    if rating.get("urgency") == "high" and not (rating.get("due") or cost):
+        errors.append("urgent needs a due date or a weekly_cost")
+    if rating.get("who") not in WHO:
+        errors.append("who is agent, owner or waiting, not %r" % (rating.get("who"),))
+    elif rating["who"] == "waiting" and not rating.get("waiting_for"):
+        errors.append("who: waiting needs waiting_for")
+    verdict = rating.get("verdict")
+    if verdict is not None and verdict not in VERDICTS:
+        errors.append("verdict is close, keep or null, not %r" % (verdict,))
+    elif verdict and not rating.get("verdict_why"):
+        errors.append("a verdict needs verdict_why")
+    elif verdict == "close" and not rating.get("reopen_when"):
+        errors.append("verdict close needs reopen_when")
+    if not verdict and "importance" in levels and "urgency" in levels \
+            and quadrant(levels["importance"], levels["urgency"]) == "neither":
+        errors.append("quadrant neither needs a verdict (close or keep)")
+    title = rating.get("milestone")
+    if title is not None:
+        found = resolve_milestone(title, ratings, issues) if isinstance(title, str) else None
+        if found is None:
+            errors.append("unknown milestone %r" % (title,))
+        elif found.get("close"):
+            errors.append("milestone %r is marked close, so no issue may be assigned to it" % title)
+    return errors
+
+
+def cell(text) -> str:
+    """Text for a table cell: one line, and a | cannot start a new cell."""
+    return clean(text).replace("|", "\\|")
+
+
+def place(issues: dict, ratings: dict) -> list:
+    """One dict per open issue: number, title, rating, quadrant, milestone entry, sort key."""
+    stages, themes = order_milestones(ratings["milestones"])
+    position = {id(m): i for i, m in enumerate(stages + themes)}
+    items = []
+    for raw in issues["issues"]:
+        rating = ratings["ratings"][str(raw["number"])]
+        found = resolve_milestone(rating["milestone"], ratings, issues) if rating["milestone"] else None
+        where = position[id(found)] if found else len(position)
+        key = (LEVELS.index(rating["importance"]), LEVELS.index(rating["urgency"]), where,
+               SIZES.index(rating["size"]), raw["number"])
+        items.append({"number": raw["number"], "title": raw["title"], "rating": rating, "marker": raw.get("marker"),
+                      "quadrant": quadrant(rating["importance"], rating["urgency"]), "milestone": found, "key": key})
+    return sorted(items, key=lambda i: i["key"])
+
+
+def line(item: dict, now=False) -> str:
+    r = item["rating"]
+    who = "waiting for " + r["waiting_for"] if r["who"] == "waiting" else r["who"]
+    parts = ["#%d %s" % (item["number"], clean(item["title"])), r["size"],
+             clean(item["milestone"]["title"]) if item["milestone"] else "no milestone", clean(who),
+             clean(r["importance_why"] or "")]
+    if now:
+        parts.append("due " + r["due"] if r["due"] else "")
+        parts.append("costs %s a week" % r["weekly_cost"] if r["weekly_cost"] else "")
+    if r["verdict"]:
+        parts.append("%s: %s" % (r["verdict"], clean(r["verdict_why"])))
+        parts.append("reopen when: " + clean(r["reopen_when"]) if r["reopen_when"] else "")
+    return "- " + " · ".join(p for p in parts if p)
+
+
+def moved(items: list) -> list:
+    lines = []
+    for item in items:
+        old = (item["marker"] or {}).get("quadrant")
+        if item["marker"] and well_formed(item["marker"]) and old in dict(ROWS) and old != item["quadrant"]:
+            lines.append("- #%d %s: %s to %s" % (item["number"], clean(item["title"]), old, item["quadrant"]))
+    return lines
+
+
+def render_matrix(items: list) -> list:
+    plan = [i for i in items if i["quadrant"] == "plan"]
+    nxt = [i for i in plan if i["rating"]["who"] != "waiting"][:NEXT_MAX]
+    groups = [("Now", [i for i in items if i["quadrant"] == "now"], True), ("Next", nxt, False),
+              ("Planned", [i for i in plan if i not in nxt], False),
+              ("Quick", [i for i in items if i["quadrant"] == "quick"], False),
+              ("Neither", [i for i in items if i["quadrant"] == "neither"], False)]
+    out = []
+    for heading, members, now in groups:
+        out += ["", "## " + heading] + ([line(i, now) for i in members] or ["- (none)"])
+    return out
+
+
+def render_map(items: list, ratings: dict) -> list:
+    stages, themes = order_milestones(ratings["milestones"])
+    columns = [(m["title"], m) for m in stages + themes] + [("No milestone", None)]
+    out = ["", "| | " + " | ".join(cell(t) for t, _ in columns) + " |", "|" + " --- |" * (len(columns) + 1)]
+    for name, label in ROWS:
+        cells = []
+        for _, mile in columns:
+            here = [i for i in items if i["quadrant"] == name and i["milestone"] is mile]
+            cells.append("<br>".join("#%d %s (%s)" % (i["number"], cell(i["title"]), i["rating"]["size"])
+                                     for i in here))
+        out.append("| %s | %s |" % (label, " | ".join(cells)))
+    return out
+
+
+def load(directory: str, name: str):
+    try:
+        with open(os.path.join(directory, name), encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError) as err:
+        sys.exit("cannot read %s in %s: %s" % (name, directory, err))
+
+
+def show(args) -> None:
+    issues, ratings = load(args.dir, "issues.json"), load(args.dir, "ratings.json")
+    errors = validate(issues, ratings)
+    if errors:
+        print("The ratings need fixing first:")
+        print("\n".join("- " + clean(e) for e in errors))
+        sys.exit(1)
+    items = place(issues, ratings)
+    print("# %s on %s" % ("Story map" if args.view == "map" else "Matrix", issues["repo"]))
+    print("\n".join(render_map(items, ratings) if args.view == "map" else render_matrix(items)))
+    if moved(items):
+        print("\n## Moved\n" + "\n".join(moved(items)))
+
+
 def write_json(path: str, data: dict) -> None:
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(data, handle, indent=2, ensure_ascii=False)
@@ -257,6 +488,10 @@ def main(argv=None) -> None:
     one.add_argument("--dir", required=True, help="folder for issues.json and ratings.json")
     one.add_argument("--today", type=date_arg, default=datetime.date.today().isoformat())
     one.set_defaults(func=fetch)
+    two = sub.add_parser("show", help="draw the matrix or the story map")
+    two.add_argument("--dir", required=True, help="folder with issues.json and ratings.json")
+    two.add_argument("--view", choices=("matrix", "map"), default="matrix")
+    two.set_defaults(func=show)
     args = parser.parse_args(argv)
     args.func(args)
 

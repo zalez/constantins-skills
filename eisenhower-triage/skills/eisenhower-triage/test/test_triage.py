@@ -1,6 +1,7 @@
 """Fixtures are invented; the fake gh serves them, so no real GitHub call is ever made."""
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -283,6 +284,253 @@ class Fetch(unittest.TestCase):
         gone = {"number": 2, "title": "Done", "state": "closed"}
         self.run_fetch([issue(1)], milestones=[gone])
         self.assertEqual([m["title"] for m in self.stored("issues.json")["milestones"]], ["Done"])
+
+
+SCHEME = {"importance": {l: "importance: " + l for l in triage.LEVELS},
+          "urgency": {l: "urgency: " + l for l in triage.LEVELS},
+          "size": {"S": "size: S", "M": "size: M", "L": "size: L"}, "replaces": []}
+
+
+def stage(title, number=None, **extra):
+    return dict({"number": number, "title": title, "description": "", "due": None, "close": False}, **extra)
+
+
+class Show(unittest.TestCase):
+    """show and validate work on the two files only; no gh is involved."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.issues = {}
+        self.rated = {}
+        self.scheme = json.loads(json.dumps(SCHEME))
+        self.milestones = [stage("M1 · First", 1), stage("M2 · Second", 2), stage("Code Health", 3)]
+
+    def add(self, number, title="Title", milestone=None, marker=None, **rating):
+        self.issues[number] = {"number": number, "title": title, "state": "open", "milestone": milestone,
+                               "marker": marker}
+        self.rated[str(number)] = dict(RATING, milestone=milestone, **rating)
+
+    def files(self):
+        issues = {"repo": "o/n", "date": TODAY, "milestones": [
+            {"number": m["number"], "title": m["title"], "state": "open"} for m in self.milestones
+            if m["number"]], "issues": [self.issues[n] for n in sorted(self.issues)]}
+        ratings = {"repo": "o/n", "scheme": self.scheme, "milestones": self.milestones, "ratings": self.rated}
+        return issues, ratings
+
+    def errors(self):
+        return triage.validate(*self.files())
+
+    def show(self, view=None):
+        issues, ratings = self.files()
+        for name, data in (("issues.json", issues), ("ratings.json", ratings)):
+            with open(os.path.join(self.dir, name), "w", encoding="utf-8") as handle:
+                json.dump(data, handle)
+        cmd = [sys.executable, SCRIPT, "show", "--dir", self.dir] + (["--view", view] if view else [])
+        done = subprocess.run(cmd, capture_output=True, check=False)
+        self.code = done.returncode
+        self.stderr = done.stderr.decode("utf-8")
+        return done.stdout.decode("utf-8")
+
+    @staticmethod
+    def section(out, heading):
+        lines, inside = [], False
+        for line in out.splitlines():
+            if line.startswith("## "):
+                inside = line[3:].strip() == heading
+            elif inside and line.strip():
+                lines.append(line)
+        return lines
+
+    @staticmethod
+    def numbers(lines):
+        return [int(n) for line in lines for n in re.findall(r"#(\d+)", line)]
+
+    def test_missing_recheck_means_none(self):
+        item = {"title": "t", "body": "b", "labels": list(SET_LABELS)}
+        marker = dict(RATING, quadrant="plan", labels=list(SET_LABELS), seen=0,
+                      content=triage.content_hash("t", "b"))
+        del marker["recheck"]
+        self.assertEqual(triage.triage_state(item, [], marker, 1, TODAY), "unchanged")
+
+    def test_valid_data_has_no_errors(self):
+        del self.scheme["importance"]["low"]  # a scheme may lack a level nobody uses
+        self.add(1, milestone="M1 · First")
+        self.add(2, importance="medium", urgency="high", due="2026-12-20", who="waiting", waiting_for="legal",
+                 verdict="keep", verdict_why="`@name` stays", importance_why="see `@x`")
+        self.add(3, importance="high", urgency="high", weekly_cost="two hours")
+        self.assertEqual(self.errors(), [])
+        issues, ratings = self.files()  # renamed in ratings.json; a rating may still use GitHub's title
+        ratings["milestones"][0]["title"] = "M1 · Renamed"
+        self.assertEqual(triage.validate(issues, ratings), [])
+
+    def test_validate(self):
+        def broken(name, change, keyword, number="#1"):
+            with self.subTest(name):
+                self.setUp()
+                self.add(1, milestone="M1 · First")
+                self.add(2)
+                change(self)
+                found = [e for e in self.errors() if keyword in e and number in e]
+                self.assertTrue(found, (keyword, self.errors()))
+
+        broken("no rating", lambda s: s.rated.pop("1"), "without a rating")
+        broken("no issue", lambda s: s.rated.update({"99": dict(RATING)}), "no open issue", "99")
+        broken("level missing in scheme", lambda s: s.scheme["importance"].pop("high"), "scheme")
+        broken("unknown level", lambda s: s.rated["1"].update(importance="urgent"), "importance")
+        broken("size missing", lambda s: s.rated["1"].update(size="XL"), "size")
+        broken("urgent without proof", lambda s: s.rated["1"].update(urgency="high"), "urgent")
+        broken("neither without verdict", lambda s: s.rated["1"].update(importance="low"), "verdict")
+        broken("verdict without why", lambda s: s.rated["1"].update(verdict="keep"), "verdict_why")
+        broken("close without reopen", lambda s: s.rated["1"].update(
+            verdict="close", verdict_why="x"), "reopen_when")
+        broken("bad verdict", lambda s: s.rated["1"].update(verdict="drop", verdict_why="x"), "verdict")
+        broken("waiting without name", lambda s: s.rated["1"].update(who="waiting"), "waiting_for")
+        broken("bad who", lambda s: s.rated["1"].update(who="robot"), "who")
+        broken("unknown milestone", lambda s: s.rated["1"].update(milestone="Nope"), "milestone")
+        broken("mention", lambda s: s.rated["1"].update(importance_why="ask @someone"), "@")
+        broken("mention in milestone", lambda s: s.milestones[0].update(description="cc @x"), "@", "M1")
+        broken("mention after code span", lambda s: s.rated["1"].update(
+            verdict_why="`@a` and @b", verdict="keep"), "@")
+        broken("bad due", lambda s: s.rated["1"].update(due="2026-02-31"), "due")
+        broken("bad recheck", lambda s: s.rated["1"].update(recheck="soon"), "recheck")
+        broken("text of wrong type", lambda s: s.rated["1"].update(importance_why=5), "importance_why")
+        broken("rating of wrong type", lambda s: s.rated.update({"1": "high"}), "rating")
+        broken("size of wrong type", lambda s: s.rated["1"].update(size=["S"]), "size")
+        broken("closed milestone", lambda s: s.milestones[0].update(close=True), "milestone")
+        broken("milestone of wrong type", lambda s: s.rated["1"].update(milestone=3), "milestone")
+        with self.subTest("whole file of wrong shape"):
+            self.setUp()
+            self.assertTrue(triage.validate({"issues": self.issues}, {"ratings": []}))
+            self.assertTrue(triage.validate({"issues": []}, {"ratings": {}, "scheme": [], "milestones": 5}))
+
+    def test_show_prints_only_errors_and_exits_1(self):
+        self.add(1)
+        self.rated.pop("1")
+        out = self.show()
+        self.assertEqual(self.code, 1)
+        self.assertIn("#1", out)
+        self.assertNotIn("## Now", out)
+        self.assertEqual(self.show("map").count("## "), 0)
+
+    def test_next_is_three_and_skips_waiting(self):
+        self.add(1, who="waiting", waiting_for="the vendor")
+        for number in (2, 3, 4, 5, 6):
+            self.add(number)
+        self.add(7, importance="high", urgency="high", due="2026-12-20", who="waiting", waiting_for="a reply")
+        out = self.show()
+        self.assertEqual(self.code, 0, out)
+        self.assertEqual(self.numbers(self.section(out, "Next")), [2, 3, 4])
+        self.assertEqual(self.numbers(self.section(out, "Planned")), [1, 5, 6])
+        now = self.section(out, "Now")
+        self.assertEqual(self.numbers(now), [7])
+        self.assertIn("the vendor", "\n".join(self.section(out, "Planned")))
+        self.assertIn("a reply", now[0])
+        self.assertIn("2026-12-20", now[0])
+        self.assertIn("core", now[0])
+
+    def test_now_shows_cost_and_order(self):
+        self.add(1, importance="medium", urgency="high", weekly_cost="3 hours")
+        self.add(2, importance="high", urgency="high", due="2026-12-18")
+        out = self.show()
+        now = self.section(out, "Now")
+        self.assertEqual(self.numbers(now), [2, 1])
+        self.assertIn("3 hours", now[1])
+
+    def test_earlier_stage_wins_tie(self):
+        self.add(1)
+        self.add(2, milestone="Code Health")
+        self.add(3, milestone="M2 · Second")
+        self.add(4, milestone="M1 · First")
+        out = self.show()
+        self.assertEqual(self.numbers(self.section(out, "Next") + self.section(out, "Planned")), [4, 3, 2, 1])
+
+    def test_size_then_number_break_ties(self):
+        self.add(1, size="L")
+        self.add(2, size="S")
+        self.add(3, size="S")
+        out = self.show()
+        self.assertEqual(self.numbers(self.section(out, "Next")), [2, 3, 1])
+
+    def test_quadrants_and_verdict_lines(self):
+        self.add(1, importance="low", urgency="high", due="2026-12-20")
+        self.add(2, importance="low", urgency="low", verdict="close", verdict_why="no demand",
+                 reopen_when="someone asks")
+        self.add(3, importance="low", urgency="low", verdict="keep", verdict_why="needed for the demo")
+        out = self.show()
+        self.assertEqual(self.numbers(self.section(out, "Quick")), [1])
+        neither = self.section(out, "Neither")
+        self.assertEqual(self.numbers(neither), [2, 3])
+        self.assertTrue("no demand" in neither[0] and "someone asks" in neither[0], neither)
+        self.assertIn("needed for the demo", neither[1])
+        for heading in ("Now", "Next", "Planned"):
+            self.assertIn("## " + heading, out)
+
+    def test_map_has_every_issue_once(self):
+        self.add(1, milestone="M1 · First")
+        self.add(2, milestone="M2 · Second", importance="low", urgency="high", due="2026-12-20")
+        self.add(3, milestone="Code Health")
+        self.add(4)
+        self.add(5, milestone="M1 · First", importance="low", urgency="low", verdict="keep", verdict_why="x")
+        self.milestones.append(stage("Done", 4, close=True))
+        out = self.show("map")
+        self.assertEqual(self.code, 0, out)
+        table = [l for l in out.splitlines() if l.startswith("|")]
+        for number in range(1, 6):
+            self.assertEqual(sum(l.count("#%d " % number) for l in table), 1, number)
+        cells = [[c.strip() for c in re.split(r"(?<!\\)\|", l)[1:-1]] for l in table]
+        self.assertEqual(cells[0][1:], ["M1 · First", "M2 · Second", "Code Health", "No milestone"])
+        rows = {c[0]: c[1:] for c in cells[2:]}
+        self.assertEqual(list(rows), ["Now", "Planned", "Quick", "Neither"])
+        self.assertIn("#1 ", rows["Planned"][0])
+        self.assertIn("#2 ", rows["Quick"][1])
+        self.assertIn("#3 ", rows["Planned"][2])
+        self.assertIn("#4 ", rows["Planned"][3])
+        self.assertIn("#5 ", rows["Neither"][0])
+        self.assertEqual(rows["Now"], [""] * 4)  # nothing urgent stays visible as an empty row
+        self.assertEqual({len(c) for c in cells}, {5})
+        self.assertNotIn("Done", out)
+
+    def test_moved(self):
+        def marker(quadrant):
+            return dict(RATING, quadrant=quadrant, labels=[], content="x", seen=0)
+        self.add(1, marker=marker("now"))
+        self.add(2, marker=marker("plan"))
+        self.add(3, marker={"quadrant": "now"})  # not well formed: skipped
+        self.add(4)
+        for view in ("matrix", "map"):
+            moved = self.section(self.show(view), "Moved")
+            self.assertEqual(self.numbers(moved), [1], view)
+            self.assertTrue("now" in moved[0] and "plan" in moved[0], moved)
+        self.issues[1]["marker"] = marker("plan")
+        self.assertNotIn("## Moved", self.show())
+
+    def test_pipe_in_title(self):
+        self.add(1, title="a | b\nc")
+        out = self.show("map")
+        row = [l for l in out.splitlines() if l.startswith("| Planned")][0]
+        self.assertEqual(len(re.split(r"(?<!\\)\|", row)), 7)
+        self.assertIn("a \\| b c", row)
+        self.assertIn("a | b c", self.show("matrix"))
+
+
+class OrderMilestones(unittest.TestCase):
+    def titles(self, *items):
+        stages, themes = triage.order_milestones([stage(t, **x) for t, x in items])
+        return [m["title"] for m in stages], [m["title"] for m in themes]
+
+    def test_order_milestones(self):
+        self.assertEqual(self.titles(("M10", {}), ("M2", {}), ("M1", {})), (["M1", "M2", "M10"], []))
+        self.assertEqual(self.titles(("B · y", {}), ("A · x", {})), (["A · x", "B · y"], []))
+        self.assertEqual(self.titles(("1 · a", {}), ("2: b", {}), ("3. c", {})), (["1 · a", "2: b", "3. c"], []))
+        self.assertEqual(self.titles(("M1 · n", {}), ("Plain", {"due": "2026-05-01"})),
+                         (["Plain", "M1 · n"], []))
+        self.assertEqual(self.titles(("Late", {"due": "2026-09-01"}), ("Early", {"due": "2026-05-01"})),
+                         (["Early", "Late"], []))
+        self.assertEqual(self.titles(("Code Health", {}), ("A better search", {}), ("M1", {})),
+                         (["M1"], ["Code Health", "A better search"]))
+        self.assertEqual(self.titles(("M3", {"close": True}), ("M1", {})), (["M1"], []))
 
 
 if __name__ == "__main__":
