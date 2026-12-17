@@ -292,8 +292,9 @@ across many projects. Expect the wording to keep moving once it meets real work.
 author's projects, but by nobody else yet. It names the models `opus` and `sonnet`
 for its subagents.
 
-`eisenhower-triage` is new. So far it has run only against an invented repo and
-a fake GitHub, not yet on a real repo, so expect the wording and the rating rules
+`eisenhower-triage` is new. In December 2026 it rated two of its author's repos with 14
+open issues each and wrote its list to one of them; a second run there found nothing
+left to change. Nobody else has used it yet, so expect the wording and the rating rules
 to move.
 
 ## License
