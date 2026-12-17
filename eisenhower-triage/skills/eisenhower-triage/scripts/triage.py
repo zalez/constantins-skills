@@ -23,6 +23,7 @@ import math
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -37,9 +38,11 @@ STORED_ONLY = ("quadrant", "labels", "content", "seen")  # in the comment, not i
 REQUIRED = ("importance", "importance_why", "urgency", "urgency_why", "size", "who")
 NULLABLE = ("waiting_for", "due", "weekly_cost", "recheck", "verdict", "verdict_why", "reopen_when")
 RATING_KEYS = REQUIRED + NULLABLE  # what a triage comment stores
-OPTIONAL = NULLABLE + ("milestone",)  # may be missing from a rating; missing means null
+OPTIONAL = NULLABLE + ("milestone", "skip")  # may be missing from a rating; missing means null
 TRIAGE_START = "**Triage "  # a triage comment starts with this, so a quoted marker does not count
 PAGE = 100
+NO_GH = "gh is not installed or not on PATH: install GitHub's CLI (https://cli.github.com), then run gh auth login"
+NEW_YES = "Fetch again into the same folder, show the new list and ask the user again: a yes covers only its own list."
 
 
 def quadrant(importance: str, urgency: str) -> str:
@@ -90,7 +93,10 @@ def gh(method: str, path: str, body=None):
     """One `gh api` call, as an argument list (never a shell). A body goes as JSON through stdin."""
     command = ["gh", "api", "-X", method, path] + (["--input", "-"] if body is not None else [])
     data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else b""
-    done = subprocess.run(command, input=data, capture_output=True, check=False)
+    try:
+        done = subprocess.run(command, input=data, capture_output=True, check=False)
+    except FileNotFoundError:
+        sys.exit(NO_GH)
     if done.returncode != 0:
         raise GhError("gh api -X %s %s failed: %s" % (
             method, path, done.stderr.decode("utf-8", "replace").strip()[-300:]))
@@ -160,8 +166,10 @@ def well_formed(marker: dict) -> bool:
                  or (isinstance(marker["recheck"], str) and DATE.match(marker["recheck"]))))
 
 
-def triage_state(issue: dict, comments: list, marker, marker_id, today: str) -> str:
-    """new, changed, corrected, recheck or unchanged; the first that matches."""
+def triage_state(issue: dict, comments: list, marker, marker_id, today: str, ours=frozenset()) -> str:
+    """new, changed, corrected, recheck or unchanged; the first that matches. `ours` holds the scheme's
+    label names in lower case, when a kept ratings.json tells them: one of them on the issue but not
+    in the comment was set by hand."""
     if marker is None:
         return "new"
     if not well_formed(marker):
@@ -170,14 +178,15 @@ def triage_state(issue: dict, comments: list, marker, marker_id, today: str) -> 
     if marker["content"] != content_hash(issue["title"], issue["body"]) or newer:
         return "changed"
     present = {name.lower() for name in issue["labels"]}
-    if any(name.lower() not in present for name in marker["labels"]):
+    stored = {name.lower() for name in marker["labels"]}
+    if not stored <= present or (present & set(ours)) - stored:
         return "corrected"
     if marker.get("recheck") is not None and marker["recheck"] <= today:
         return "recheck"
     return "unchanged"
 
 
-def collect(repo: str, today: str) -> dict:
+def collect(repo: str, today: str, ours=frozenset()) -> dict:
     base = "repos/" + repo
     info = gh_get(base)
     milestones = [{"number": m["number"], "title": m["title"], "description": m.get("description") or "",
@@ -201,7 +210,7 @@ def collect(repo: str, today: str) -> dict:
                 "updated_at": raw.get("updated_at"), "html_url": raw.get("html_url"),
                 "state": raw.get("state", "open"), "comments": comments, "comment_count": len(comments)}
         item["marker"], item["marker_comment_id"] = trusted_marker(comments)
-        item["triage_state"] = triage_state(item, comments, item["marker"], item["marker_comment_id"], today)
+        item["triage_state"] = triage_state(item, comments, item["marker"], item["marker_comment_id"], today, ours)
         issues.append(item)
     return {"repo": repo, "date": today, "push": bool(info.get("permissions", {}).get("push")),
             "private": bool(info.get("private")), "labels": labels, "milestones": milestones,
@@ -226,23 +235,111 @@ def draft_ratings(data: dict) -> dict:
                            for m in data["milestones"] if m["state"] == "open" or m["title"] in in_use]}
 
 
-def merge_ratings(path: str, draft: dict, open_numbers: list):
-    """A ratings.json already in DIR is the user's work: keep it, drop closed issues, add missing drafts."""
+def read_kept(path: str, repo: str) -> dict:
+    """A ratings.json already in DIR is the user's work; it must be one, and for this repo."""
     try:
         with open(path, encoding="utf-8") as handle:
             old = json.load(handle)
         assert isinstance(old, dict) and isinstance(old["ratings"], dict)
-    except (ValueError, KeyError, AssertionError):
+    except (OSError, ValueError, KeyError, AssertionError):
         sys.exit("%s is not a ratings file; move it away or fetch into another folder" % path)
-    if old.get("repo") != draft["repo"]:
-        sys.exit("%s belongs to %s, not %s; fetch into another folder" % (path, old.get("repo"), draft["repo"]))
-    still_open = {str(n) for n in open_numbers}
+    if old.get("repo") != repo:
+        sys.exit("%s belongs to %s, not %s; fetch into another folder" % (path, old.get("repo"), repo))
+    return old
+
+
+def read_previous(path: str):
+    """The issues.json of the last fetch, or None when it is missing or unreadable."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    ok = isinstance(data, dict) and all(isinstance(data.get(k), list) for k in ("milestones", "issues"))
+    return data if ok else None
+
+
+def scheme_labels(ratings) -> frozenset:
+    """The scheme's label names in lower case; empty without a usable scheme."""
+    scheme = ratings.get("scheme") if isinstance(ratings, dict) else None
+    scales = [scheme.get(s) for s in SCALES] if isinstance(scheme, dict) else []
+    return frozenset(n.lower() for labels in scales if isinstance(labels, dict)
+                     for n in labels.values() if isinstance(n, str))
+
+
+def merge_ratings(old: dict, draft: dict, data: dict, previous) -> tuple:
+    """Keep the user's ratings.json, drop closed issues, add missing drafts, then let GitHub win."""
+    still_open = {str(i["number"]) for i in data["issues"]}
     kept = {n: r for n, r in old["ratings"].items() if n in still_open}
     added = {n: r for n, r in draft["ratings"].items() if n not in kept}
     dropped = len(old["ratings"]) - len(kept)
     old["ratings"] = dict(kept, **added)
-    return old, "kept ratings.json: %d ratings kept, %d dropped (issue no longer open), %d drafted" % (
+    note = "kept ratings.json: %d ratings kept, %d dropped (issue no longer open), %d drafted" % (
         len(kept), dropped, len(added))
+    return old, [note] + github_wins(old, draft, data, previous)
+
+
+MILESTONE_FIELDS = (("title", lambda m: m.get("title"), lambda e: e.get("title")),
+                    ("description", lambda m: m.get("description") or "", lambda e: e.get("description") or ""),
+                    ("due", lambda m: (m.get("due_on") or "")[:10] or None, lambda e: e.get("due") or None))
+
+
+def github_wins(ratings: dict, draft: dict, data: dict, previous) -> list:
+    """Where GitHub changed since the last fetch (a milestone's title, description or due date, or an
+    issue's milestone), its value replaces the one in ratings.json: someone changed it by hand. Our own
+    writes already match ratings.json, so they change nothing and are not reported. Without a readable
+    last fetch GitHub wins everywhere. Returns one note per value taken."""
+    show, notes = printable_json, []
+    if previous is None:
+        notes.append("no readable issues.json from the last fetch: GitHub's milestone values win")
+    then = previous or {"milestones": [], "issues": []}
+    if not isinstance(ratings.get("milestones"), list):
+        return notes  # validate reports it
+    entries = [m for m in ratings["milestones"] if isinstance(m, dict) and isinstance(m.get("title"), str)]
+    known = dict(ratings, milestones=entries)
+    meant = {n: resolve_milestone(r.get("milestone"), known, then) or resolve_milestone(r.get("milestone"), known, data)
+             for n, r in ratings["ratings"].items() if isinstance(r, dict) and isinstance(r.get("milestone"), str)}
+    now = {m["number"]: m for m in data["milestones"]}
+    before = {m.get("number"): m for m in then["milestones"] if isinstance(m, dict)}
+    renamed = []
+    for entry in entries:
+        number = milestone_number(entry, data)
+        if number not in now:
+            continue
+        for field, github, ours in MILESTONE_FIELDS:
+            value = github(now[number])
+            if (number in before and github(before[number]) == value) or ours(entry) == value:
+                continue
+            notes.append("taken from GitHub: milestone %d %s %s → %s" % (number, field, show(ours(entry)), show(value)))
+            entry[field] = value
+            renamed += [entry] if field == "title" else []
+    for n, entry in meant.items():  # a rating follows its milestone's new title
+        if any(entry is e for e in renamed):
+            ratings["ratings"][n]["milestone"] = entry["title"]
+    numbers = {m["title"]: m["number"] for m in data["milestones"]}
+    old_numbers = {m.get("title"): m.get("number") for m in then["milestones"] if isinstance(m, dict)}
+    old_issues = {i.get("number"): i for i in then["issues"] if isinstance(i, dict)}
+    for item in data["issues"]:
+        rating, here = ratings["ratings"].get(str(item["number"])), numbers.get(item["milestone"])
+        if not isinstance(rating, dict):
+            continue
+        last = old_issues.get(item["number"])
+        if last is not None and old_numbers.get(last.get("milestone")) == here:
+            continue
+        title = rating.get("milestone")
+        entry = resolve_milestone(title, known, data) if isinstance(title, str) else None
+        mine = None if title is None else (milestone_number(entry, data) or ("new", title)) if entry else "unknown"
+        if mine == here:
+            continue
+        target = next((m for m in entries if milestone_number(m, data) == here), None) if here else None
+        if here and target is None:
+            target = next(m for m in draft["milestones"] if m["number"] == here)
+            ratings["milestones"].append(target)
+            entries.append(target)
+        rating["milestone"] = target["title"] if target else None
+        notes.append("taken from GitHub: #%d milestone %s → %s" % (
+            item["number"], show(title) if title is not None else "none", show(target["title"]) if target else "none"))
+    return notes
 
 
 def clean(text) -> str:
@@ -268,10 +365,13 @@ SIZES = ("XS", "S", "M", "L", "XL")
 WHO = ("agent", "owner", "waiting")
 VERDICTS = ("close", "keep")
 TEXT_FIELDS = ("importance_why", "urgency_why", "waiting_for", "verdict_why", "reopen_when")
-CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL)  # opening and closing runs of equal length
-MENTION = re.compile(r"(?<![\w@])@[A-Za-z0-9][\w-]*")  # a GitHub login starts with a letter or digit
+# Opening and closing runs of equal length; an escaped backtick (\`) opens nothing, and inside a span
+# a backslash is plain text, so it does not stop the closing run.
+CODE_SPAN = re.compile(r"(?<![`\\])(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL)
+MENTION = re.compile(r"@[A-Za-z0-9][\w-]*")  # a GitHub login starts with a letter or digit
 STAGE_NUMBER = re.compile(r"^M?(\d+(?:\.\d+)*)(?=$|[\s·:.])")
 STAGE_LETTER = re.compile(r"^([A-Za-z])\s*[·:.]")
+LEFT_ALONE = "left alone"
 ROWS = (("now", "Now"), ("plan", "Planned"), ("quick", "Quick"), ("neither", "Neither"))
 
 
@@ -289,9 +389,18 @@ def is_date(value) -> bool:
 
 
 def mentions(text):
-    """The first @name outside a code span (it would notify a person on GitHub), else None."""
-    found = MENTION.search(CODE_SPAN.sub(" ", text)) if isinstance(text, str) else None
-    return found.group(0) if found else None
+    """The first @name outside a code span (it would notify a person on GitHub), else None. An @ right
+    after a word of ASCII letters, digits and _ is an email address (user@example.org); after anything
+    else, 確認は@name and für@name included, it is taken as a mention."""
+    text = CODE_SPAN.sub(" ", text) if isinstance(text, str) else ""
+    for found in MENTION.finditer(text):
+        start = end = found.start()
+        while start and (text[start - 1].isalnum() or text[start - 1] == "_"):
+            start -= 1
+        if not text[start:end] or not text[start:end].isascii():
+            if not text[:end].endswith("@"):
+                return found.group(0)
+    return None
 
 
 def sequence_key(title: str):
@@ -332,6 +441,12 @@ def resolve_milestone(title, ratings: dict, issues: dict):
 
 def validate(issues: dict, ratings: dict) -> list:
     """Everything in ratings.json that could crash or mislead show and apply, as readable lines."""
+    return check(issues, ratings)[0]
+
+
+def check(issues: dict, ratings: dict) -> tuple:
+    """(errors, plan). The plan is built only from sound data, and each comment is checked on the
+    finished text it will be sent as, so no field, label or pairing of backticks can slip past."""
     scheme, mile, rated = (ratings.get(k) if isinstance(ratings, dict) else None
                            for k in ("scheme", "milestones", "ratings"))
     if not (isinstance(scheme, dict) and isinstance(mile, list) and isinstance(rated, dict)
@@ -343,22 +458,44 @@ def validate(issues: dict, ratings: dict) -> list:
     open_numbers = {str(i["number"]) for i in issues["issues"]}
     errors += ["#%s: open issue without a rating" % n for n in sorted(open_numbers, key=int) if n not in rated]
     errors += ["#%s: rating for no open issue" % n for n in rated if n not in open_numbers]
-    for number in (n for n in rated if n in open_numbers):
-        errors += ["#%s: %s" % (number, e) for e in rating_errors(rated[number], scheme, ratings, issues)]
-    for item in issues["issues"] if not errors else []:  # the comment can only be built from sound data
-        rating = dict(dict.fromkeys(OPTIONAL), **rated[str(item["number"])])
-        errors += ["#%d: %s" % (item["number"], e) for e in comment_errors(item, rating, scheme, issues["date"])]
+    for item in (i for i in issues["issues"] if str(i["number"]) in rated):
+        rating = rated[str(item["number"])]
+        errors += ["#%d: %s" % (item["number"], e) for e in rating_errors(rating, scheme, ratings, issues)
+                   + (issue_errors(item, rating, scheme, ratings, issues) if isinstance(rating, dict) else [])]
+    if errors:
+        return errors, None
+    plan = build_plan(issues, ratings)
+    errors = ["#%d: %s" % (c["number"], e) for c in plan["issues"] if c["comment"] for e in comment_errors(c["comment"])]
+    return errors, None if errors else plan
+
+
+def comment_errors(comment: dict) -> list:
+    """A code span never crosses a line: each line is its own list item."""
+    errors = ["the comment would mention %s; put it in `backticks` or leave it out" % found
+              for found in [next(filter(None, map(mentions, comment["visible"].split("\n"))), None)] if found]
+    if len(comment["body"]) > COMMENT_MAX:
+        errors.append("the comment would be %d characters; GitHub allows %d" % (len(comment["body"]), COMMENT_MAX))
     return errors
 
 
-def comment_errors(item: dict, rating: dict, scheme: dict, date: str) -> list:
-    """Checked on the finished text, so no field, label or pairing of backticks can slip past.
-    A code span never crosses a line: each line is its own list item."""
-    data, visible, body = new_comment(item, rating, scheme, date)
-    errors = ["the comment would mention %s; put it in `backticks` or leave it out" % found
-              for found in [next(filter(None, map(mentions, visible.split("\n"))), None)] if found]
-    if len(body) > COMMENT_MAX:
-        errors.append("the comment would be %d characters; GitHub allows %d" % (len(body), COMMENT_MAX))
+def issue_errors(item: dict, rating: dict, scheme: dict, ratings: dict, issues: dict) -> list:
+    """What GitHub shows against the rating: a scale label set by hand (on the issue, not in our comment)
+    at another level, or an issue left alone in a milestone that is to be closed."""
+    errors = []
+    if rating.get("skip") is True and item.get("milestone"):
+        found = resolve_milestone(item["milestone"], ratings, issues)
+        if found and found.get("close"):
+            errors.append("left alone, it stays in milestone %s, which is marked close" % found["title"])
+    marker = item.get("marker")
+    if marker is None or not well_formed(marker):
+        return errors
+    stored = {n.lower() for n in marker["labels"]}
+    levels = {n.lower(): (scale, level) for scale in SCALES if isinstance(scheme.get(scale), dict)
+              for level, n in scheme[scale].items() if isinstance(n, str)}
+    for name in item.get("labels", []):
+        scale, level = levels.get(name.lower(), (None, None))
+        if scale and name.lower() not in stored and rating.get(scale) != level:
+            errors.append("label %r was set by hand; rate it so, or ask the user" % name)
     return errors
 
 
@@ -433,6 +570,8 @@ def rating_errors(rating, scheme: dict, ratings: dict, issues: dict) -> list:
     for key in TEXT_FIELDS:
         if not is_text(rating.get(key)):
             errors.append("%s must be text or null" % key)
+    if not isinstance(rating.get("skip", False), bool):
+        errors.append("skip must be true or false")
     for key in ("due", "recheck"):
         if rating.get(key) is not None and not is_date(rating[key]):
             errors.append("%s must be a date as YYYY-MM-DD" % key)
@@ -500,6 +639,7 @@ def line(item: dict, now=False) -> str:
     if r["verdict"]:
         parts.append("%s: %s" % (r["verdict"], clean(r["verdict_why"])))
         parts.append("reopen when: " + clean(r["reopen_when"]) if r["reopen_when"] else "")
+    parts.append(LEFT_ALONE if r["skip"] else "")
     return "- " + " · ".join(p for p in parts if p)
 
 
@@ -534,7 +674,8 @@ def render_map(items: list, ratings: dict) -> list:
         cells = []
         for _, mile in columns:
             here = [i for i in items if i["quadrant"] == name and i["milestone"] is mile]
-            cells.append("<br>".join("#%d %s (%s)" % (i["number"], cell(i["title"]), i["rating"]["size"])
+            cells.append("<br>".join("#%d %s (%s)" % (i["number"], cell(i["title"]), i["rating"]["size"]
+                                                      + (", " + LEFT_ALONE if i["rating"]["skip"] else ""))
                                      for i in here))
         out.append("| %s | %s |" % (label, " | ".join(cells)))
     return out
@@ -548,13 +689,19 @@ def load(directory: str, name: str):
         sys.exit("cannot read %s in %s: %s" % (name, directory, err))
 
 
-def show(args) -> None:
-    issues, ratings = load(args.dir, "issues.json"), load(args.dir, "ratings.json")
-    errors = validate(issues, ratings)
+def sound_plan(issues: dict, ratings: dict) -> dict:
+    """The plan, or every error and exit 1 when ratings.json needs fixing."""
+    errors, plan = check(issues, ratings)
     if errors:
         print("The ratings need fixing first:")
         print("\n".join("- " + clean(e) for e in errors))
         sys.exit(1)
+    return plan
+
+
+def show(args) -> None:
+    issues, ratings = load(args.dir, "issues.json"), load(args.dir, "ratings.json")
+    sound_plan(issues, ratings)
     items = place(issues, ratings)
     print("# %s on %s" % ("Story map" if args.view == "map" else "Matrix", issues["repo"]))
     print("\n".join(render_map(items, ratings) if args.view == "map" else render_matrix(items)))
@@ -569,15 +716,17 @@ def write_json(path: str, data: dict) -> None:
 
 
 def fetch(args) -> None:
-    data = collect(args.repo, args.today)
     path = os.path.join(args.dir, "ratings.json")
-    draft, note = draft_ratings(data), None
-    if os.path.exists(path):
-        draft, note = merge_ratings(path, draft, [i["number"] for i in data["issues"]])
+    old = read_kept(path, args.repo) if os.path.exists(path) else None
+    previous = read_previous(os.path.join(args.dir, "issues.json")) if old is not None else None
+    data = collect(args.repo, args.today, scheme_labels(old))
+    draft, notes = draft_ratings(data), []
+    if old is not None:
+        draft, notes = merge_ratings(old, draft, data, previous)
     os.makedirs(args.dir, exist_ok=True)
     write_json(os.path.join(args.dir, "issues.json"), data)
     write_json(path, draft)
-    if note:
+    for note in notes:
         print(note)
     print_overview(data)
 
@@ -621,12 +770,11 @@ def named(scale: str, label: str) -> str:
 def visible_text(rating: dict, labels: list, date: str) -> str:
     """The readable part of the triage comment; rating has every key of RATING_KEYS."""
     r = rating
-    urgency = [readable(labels[1]), readable(r["urgency_why"])]
-    urgency.append("due " + r["due"] if r["due"] else "")
-    urgency.append("costs %s a week" % readable(r["weekly_cost"]) if has_cost(r["weekly_cost"]) else "")
+    urgency = [named("Urgency", labels[1]), readable(r["urgency_why"]), "due " + r["due"] if r["due"] else "",
+               "costs %s a week" % readable(r["weekly_cost"]) if has_cost(r["weekly_cost"]) else ""]
     lines = [TRIAGE_START + "%s: %s**" % (date, dict(ROWS)[quadrant(r["importance"], r["urgency"])]), "",
              "- %s · %s" % (named("Importance", labels[0]), readable(r["importance_why"])),
-             "- " + " · ".join(p for p in [named("Urgency", labels[1])] + urgency[1:] if p),
+             "- " + " · ".join(p for p in urgency if p),
              "- " + named("Size", labels[2]),
              "- Waiting for: " + readable(r["waiting_for"]) if r["who"] == "waiting" else "- Who: " + readable(r["who"])]
     if r["recheck"]:
@@ -664,11 +812,11 @@ def issue_changes(item: dict, rating: dict, scheme: dict, issues: dict, ratings:
     if (entry is None and item["milestone"] is not None) or (entry is not None and (number is None or number != now)):
         change["milestone"] = {"old": now, "old_title": item["milestone"], "number": number,
                                "title": entry["title"] if entry else None}
-    data, _, body = new_comment(item, rating, scheme, issues["date"])
+    data, visible, body = new_comment(item, rating, scheme, issues["date"])
     if data != item["marker"]:
         old = next((c for c in item["comments"] if c["id"] == item["marker_comment_id"]), {})
         change["comment"] = {"id": item["marker_comment_id"], "old": old.get("body"), "author": old.get("author"),
-                             "body": body}
+                             "body": body, "visible": visible}
     if change["add"] or change["remove"] or change["milestone"] or change["comment"] or change["close"]:
         return change
     return None
@@ -678,13 +826,14 @@ def build_plan(issues: dict, ratings: dict) -> dict:
     """Every write, as data. render() shows it and steps() sends it, so both see the same thing."""
     scheme = ratings["scheme"]
     rated = {n: dict(dict.fromkeys(OPTIONAL), **r) for n, r in ratings["ratings"].items()}
+    acted = [r for r in rated.values() if not r["skip"]]  # an issue left alone needs nothing, not even a label
     plan = {"repo": issues["repo"], "date": issues["date"], "labels": [], "create": [], "update": [],
             "issues": [], "close": []}
     present = {l["name"].lower() for l in issues["labels"]}
     for scale, known in (("importance", LEVELS), ("urgency", LEVELS), ("size", SIZES)):
         for level in known:
             name = scheme[scale].get(level)
-            if name and name.lower() not in present and any(r[scale] == level for r in rated.values()):
+            if name and name.lower() not in present and any(r[scale] == level for r in acted):
                 color, about = DEFAULT_LABELS.get(name, ("ededed", None))
                 plan["labels"].append(dict({"name": name, "color": color}, **({"description": about} if about else {})))
                 present.add(name.lower())
@@ -709,7 +858,7 @@ def build_plan(issues: dict, ratings: dict) -> dict:
             plan["update"].append({"number": number, "old": old, "change": change})
         if entry.get("close") and old["state"] == "open":
             plan["close"].append({"number": number, "title": entry["title"]})
-    for item in issues["issues"]:
+    for item in (i for i in issues["issues"] if not rated[str(i["number"])]["skip"]):
         change = issue_changes(item, rated[str(item["number"])], scheme, issues, ratings)
         if change:
             plan["issues"].append(change)
@@ -811,10 +960,11 @@ def steps(plan: dict, keep) -> list:
 
     for label in plan["labels"]:
         add("create label " + show(label["name"]), "POST", base + "/labels", label,
-            [command("-X", "DELETE", "%s/labels/%s" % (base, quote(label["name"], safe="")))])
+            [command("-X", "DELETE", "%s/labels/%s" % (base, quote(label["name"], safe="")))], new=True)
     for body in plan["create"]:
         add("create milestone " + show(body["title"]), "POST", base + "/milestones", body,
-            lambda r: [command("-X", "DELETE", "%s/milestones/%d" % (base, r["number"]))], created=body["title"])
+            lambda r: [command("-X", "DELETE", "%s/milestones/%d" % (base, r["number"]))], created=body["title"],
+            new=True)
     for item in plan["update"]:
         path = "%s/milestones/%d" % (base, item["number"])
         old = {k: item["old"].get(k) for k in item["change"]}
@@ -887,12 +1037,18 @@ def changed_since(fresh: dict, item: dict, issues: dict):
     return None if then == now else "changed on GitHub since the fetch"
 
 
-def stop(message: str, left: list, code: int) -> None:
+def undo_note(path: str) -> None:
+    if os.path.exists(path):
+        print("Every undo line is also in %s; %s" % (path, UNDO_ORDER[0].lower() + UNDO_ORDER[1:]))
+
+
+def stop(message: str, left: list, code: int, undo_path: str) -> None:
     print(message)
     print("Not done:")
     print("\n".join("- " + s["what"] for s in left) or "- (nothing)")
-    print("Fetch into the same folder again, then apply again: the new list holds what is left.")
+    print(NEW_YES)
     print(UNDO_ORDER)
+    undo_note(undo_path)
     sys.exit(code)
 
 
@@ -904,6 +1060,19 @@ def execute(args, issues: dict, ratings: dict, plan: dict, run_id: str) -> None:
         path = os.path.abspath(os.path.join(args.dir, "undo-%s-%d.json" % (run_id, counter[0])))
         write_json(path, body)
         return path
+
+    undo_path = os.path.abspath(os.path.join(args.dir, "undo-%s.sh" % run_id))
+
+    def record(lines: list) -> None:
+        """Print each undo line and append it to the undo file, as it happens."""
+        first = not os.path.exists(undo_path)
+        with open(undo_path, "a", encoding="utf-8") as handle:
+            if first:
+                handle.write("# Undo for change list %s on %s: run one line at a time, from the last line up.\n"
+                             % (run_id, clean(plan["repo"])))
+            handle.writelines(line + "\n" for line in lines)
+        for line in lines:
+            print("undo: " + line)
 
     todo = steps(plan, keep)
     fetched = {i["number"]: i for i in issues["issues"]}
@@ -954,22 +1123,25 @@ def execute(args, issues: dict, ratings: dict, plan: dict, run_id: str) -> None:
             except (TypeError, KeyError):
                 raise GhError("gh api -X %s %s answered without the expected fields" % (step["method"], step["path"]))
             print("done: " + step["what"])
-            for line in undo:
-                print("undo: " + line)
+            record(undo)
     except GhError as err:
-        stop("FAILED at: %s\n%s\n%s" % (todo[index]["what"], err, "It may or may not have reached GitHub."
-                                        if writing else "A read failed; this step was not written."),
-             [s for s in todo[index:] if s["issue"] not in skipped], 1)
+        why = "It may or may not have reached GitHub." if writing else "A read failed; this step was not written."
+        if writing and todo[index].get("new") and "HTTP 422" in str(err):
+            why = "GitHub refused it: someone probably created it meanwhile."
+        stop("FAILED at: %s\n%s\n%s" % (todo[index]["what"], err, why),
+             [s for s in todo[index:] if s["issue"] not in skipped], 1, undo_path)
     except KeyboardInterrupt:
         stop("STOPPED by Ctrl-C at: %s (%s)." % (todo[index]["what"], "it may or may not have reached GitHub"
                                                  if writing else "not written"),
-             [s for s in todo[index:] if s["issue"] not in skipped], 130)
+             [s for s in todo[index:] if s["issue"] not in skipped], 130, undo_path)
     for line in held:
         print(line)
     if skipped:
-        print("Skipped, because they changed after the fetch (fetch again, check their ratings, apply again):")
+        print("Skipped, because they changed after the fetch (check their ratings after the next fetch):")
         print("\n".join("- #%d %s: %s" % (n, printable_json(s["title"]), s["why"]) for n, s in sorted(skipped.items())))
+    undo_note(undo_path)
     if skipped or held:
+        print(NEW_YES)
         sys.exit(1)
     print("All done.")
 
@@ -977,14 +1149,8 @@ def execute(args, issues: dict, ratings: dict, plan: dict, run_id: str) -> None:
 def apply(args) -> None:
     issues, ratings = load(args.dir, "issues.json"), load(args.dir, "ratings.json")
     if issues.get("used"):
-        sys.exit("issues.json in %s has already been used to change GitHub; fetch into the same folder again "
-                 "and apply the new list" % args.dir)
-    errors = validate(issues, ratings)
-    if errors:
-        print("The ratings need fixing first:")
-        print("\n".join("- " + clean(e) for e in errors))
-        sys.exit(1)
-    plan = build_plan(issues, ratings)
+        sys.exit("issues.json in %s has already been used to change GitHub; %s" % (args.dir, NEW_YES[0].lower() + NEW_YES[1:]))
+    plan = sound_plan(issues, ratings)
     text = render(plan)
     run_id = list_id(text)
     if args.approved is None:
@@ -1005,6 +1171,8 @@ def apply(args) -> None:
     if is_empty(plan):
         print(text)
         return
+    if shutil.which("gh") is None:  # before anything is marked used
+        sys.exit(NO_GH)
     execute(args, issues, ratings, plan, run_id)
 
 

@@ -307,6 +307,25 @@ class Fetch(FakeGitHub, unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertEqual(self.stored("ratings.json")["repo"], "x/y")
 
+    def test_second_scale_label_by_hand_is_a_correction_once_the_scheme_is_known(self):
+        one = issue(1, labels=list(SET_LABELS) + ["importance: low"])
+        self.run_fetch([one], {1: [triage_comment(10, one)]})
+        self.assertEqual(self.states(), {1: "unchanged"})  # no scheme yet: validate catches it
+        self.run_fetch([one], {1: [triage_comment(10, one)]})  # ratings.json kept: its scheme tells
+        self.assertEqual(self.states(), {1: "corrected"})
+
+    def test_missing_gh_is_one_clear_line(self):
+        empty = os.path.join(self.tmp, "empty")
+        os.makedirs(empty)
+        self.write_state([issue(1)])
+        done = subprocess.run([sys.executable, SCRIPT, "fetch", "--repo", "o/n", "--dir", self.out],
+                              env=dict(self.env(), PATH=empty), capture_output=True, check=False)
+        err = done.stderr.decode("utf-8")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        self.assertIn("gh", err)
+
     def test_milestones_include_closed_ones(self):
         gone = {"number": 2, "title": "Done", "state": "closed"}
         self.run_fetch([issue(1)], milestones=[gone])
@@ -336,12 +355,13 @@ class Show(unittest.TestCase):
         self.milestones = [stage("M1 · First", 1), stage("M2 · Second", 2), stage("Code Health", 3)]
 
     def add(self, number, title="Title", milestone=None, marker=None, **rating):
-        self.issues[number] = {"number": number, "title": title, "state": "open", "milestone": milestone,
-                               "marker": marker}
+        self.issues[number] = {"number": number, "title": title, "body": "Body", "state": "open",
+                               "milestone": milestone, "labels": [], "comments": [], "comment_count": 0,
+                               "marker": marker, "marker_comment_id": None}
         self.rated[str(number)] = dict(RATING, milestone=milestone, **rating)
 
     def files(self):
-        issues = {"repo": "o/n", "date": TODAY, "milestones": [
+        issues = {"repo": "o/n", "date": TODAY, "push": True, "labels": [], "milestones": [
             {"number": m["number"], "title": m["title"], "state": "open"} for m in self.milestones
             if m["number"] and m["number"] not in self.hidden], "issues": [self.issues[n] for n in sorted(self.issues)]}
         ratings = {"repo": "o/n", "scheme": self.scheme, "milestones": self.milestones, "ratings": self.rated}
@@ -593,13 +613,54 @@ class Show(unittest.TestCase):
 
     def test_mentions(self):
         for text in ("`x`@bob", "a`x`@bob", "see .@bob", "/@bob", "@bob", "(@bob)", "a `b` c @d",
-                     "`@bob``", "``@bob`", "``@bob```", "```@bob``", "`a`` @bob", "@b0b"):
+                     "`@bob``", "``@bob`", "``@bob```", "```@bob``", "`a`` @bob", "@b0b",
+                     "確認は@tanaka", "für@bob", "\\`@bob\\`", "a \\`b @bob\\` c"):
             with self.subTest(text):
                 self.assertTrue(triage.mentions(text), text)
         for text in ("user@example.org", "`@a` fine", "``@a``", "```@a```", "`` `@a` ``", "``@a`` and `x`",
-                     "`a`` @b ``c`", "@ü", "@-x", "@_x", "no mention", None):
+                     "`a`` @b ``c`", "@ü", "@-x", "@_x", "no mention", None, "first.last@example.org",
+                     "x_1@example.org", "`@b\\`"):
             with self.subTest(text):
                 self.assertFalse(triage.mentions(text), text)
+
+    def test_skip_is_shown_as_left_alone(self):
+        self.add(1, milestone="M1 · First", skip=True)
+        self.add(2)
+        self.assertEqual(self.errors(), [])
+        matrix = self.show()
+        self.assertEqual(self.code, 0, matrix)
+        self.assertIn("left alone", [l for l in matrix.splitlines() if "#1 " in l][0])
+        self.assertNotIn("left alone", [l for l in matrix.splitlines() if "#2 " in l][0])
+        row = [l for l in self.show("map").splitlines() if l.startswith("| Planned")][0]
+        self.assertEqual(row.count("left alone"), 1, row)
+
+    def test_skip_keeps_every_other_rule(self):
+        e = self.expect
+        e("skip not true or false", lambda s: s.rated["1"].update(skip="yes"), "skip", "#1")
+        e("skip still needs reasons", lambda s: s.rated["1"].update(skip=True, importance_why=""), "importance_why", "#1")
+        e("skipped issue sits in a milestone to close", lambda s: (
+            s.rated["1"].update(skip=True, milestone=None), s.milestones[0].update(close=True)), "close", "#1")
+        self.setUp()
+        self.add(1, milestone="M1 · First")
+        self.rated["1"].update(milestone=None)
+        self.milestones[0].update(close=True)  # not skipped: #1 moves out, so M1 may close
+        self.assertEqual(self.errors(), [])
+
+    def test_label_set_by_hand(self):
+        marker = dict(RATING, quadrant="plan", labels=list(SET_LABELS), content="x", seen=0)
+        self.add(1, marker=dict(marker))
+        self.issues[1]["labels"] = list(SET_LABELS) + ["Importance: Medium"]  # a second label, added by hand
+        self.add(2, marker=dict(marker))
+        self.issues[2]["labels"] = ["importance: medium", "urgency: low", "size: M"]  # replaced by hand
+        self.add(3, marker=dict(marker), importance="medium")
+        self.issues[3]["labels"] = list(SET_LABELS) + ["importance: medium"]  # our own write, stopped halfway
+        self.add(4)
+        self.issues[4]["labels"] = ["importance: low", "urgency: high"]  # no triage comment: nothing to compare
+        errors = self.errors()
+        self.assertEqual([e.split(":")[0] for e in errors], ["#1", "#2"], errors)
+        self.assertTrue(all("set by hand" in e and "importance: medium" in e.lower() for e in errors), errors)
+        self.rated["1"]["importance"] = self.rated["2"]["importance"] = "medium"
+        self.assertEqual(self.errors(), [])
 
     def test_validate_scheme_and_milestones(self):
         e = self.expect
@@ -672,6 +733,7 @@ class OrderMilestones(unittest.TestCase):
 
 
 ID = re.compile(r"^Change list id: ([0-9a-f]{8})$", re.MULTILINE)
+NEW_YES = "show the new list and ask the user again"
 REPO_LABELS = ["bug", "help wanted", "priority: P2", "importance: medium"] + list(SET_LABELS)
 MILESTONES = [{"number": 1, "title": "M1 · Old name", "description": "first", "due_on": "2026-12-31T08:00:00Z",
                "state": "open"},
@@ -911,7 +973,7 @@ class Apply(FakeGitHub, unittest.TestCase):
         self.assertEqual((marker["importance"], marker["importance_why"], marker["seen"]),
                          ("medium", "less than we thought", 7))
         self.assertNotIn("milestone", marker)
-        saved = [f for f in os.listdir(self.out) if f.startswith("undo-")]
+        saved = [f for f in os.listdir(self.out) if f.startswith("undo-") and f.endswith(".json")]
         bodies = [json.load(open(os.path.join(self.out, f), encoding="utf-8")) for f in saved]
         self.assertIn({"body": before}, bodies)
 
@@ -1079,9 +1141,11 @@ class Apply(FakeGitHub, unittest.TestCase):
                 out = self.approve()
                 self.assertEqual(self.code, 1, out)
                 self.assertIn("Not done", out)
+                self.assertIn(NEW_YES, out)
                 before = len(self.writes())
                 again = self.run_cmd()
                 self.assertEqual(again.returncode, 0, again.stderr)
+                self.assertNotIn("from GitHub", again.stdout.decode("utf-8"))  # our own writes are no hand change
                 self.clear_log()
                 out = self.approve()
                 self.assertEqual(self.code, 0, out + self.err)
@@ -1169,7 +1233,153 @@ class Apply(FakeGitHub, unittest.TestCase):
         self.assertNotEqual(stop.exception.code, 0)
         self.assertIn("Not done", out.getvalue())
         self.assertIn("urgency: high", out.getvalue().split("Not done")[1])
+        self.assertIn(NEW_YES, out.getvalue())
+        self.assertIn(os.path.join(self.out, "undo-%s.sh" % good), out.getvalue())
         self.assertEqual(len(self.writes()), 1)
+
+    def test_skip_leaves_the_issue_alone(self):
+        self.scenario()
+        data = self.stored("ratings.json")
+        data["ratings"]["1"]["skip"] = data["ratings"]["4"]["skip"] = True  # #1 sits in M1, which is renamed
+        data["ratings"]["2"]["skip"] = False
+        self.save("ratings.json", data)
+        out, good = self.listing()
+        for text in ('"Login fails"', '"Has rating"', "comment 40", '"priority: P2"'):
+            self.assertNotIn(text, out)
+        self.assertIn('"M1 · New name"', out)  # another open milestone's rename still applies
+        out = self.apply(good)
+        self.assertEqual(self.code, 0, out + self.err)
+        touched = [c["path"] for c in self.calls()]
+        self.assertFalse([p for p in touched if re.search(r"issues/(1|4)\b|comments/40", p)], touched)
+        self.assertEqual(self.github()["milestones"][0]["title"], "M1 · New name")
+        markers = [triage.read_marker(c["body"]) for cs in self.github()["comments"].values() for c in cs]
+        self.assertFalse([m for m in markers if m and "skip" in m], markers)
+
+    def test_skip_drops_labels_only_it_needed(self):
+        self.scenario()
+        data = self.stored("ratings.json")
+        data["ratings"]["2"]["skip"] = True
+        data["milestones"][1]["close"] = False  # #2 stays in "Done"
+        self.save("ratings.json", data)
+        out, _ = self.listing()
+        self.assertNotIn('"urgency: high"', out)
+        self.assertNotIn('"Move me"', out)
+        self.assertIn('"size: S"', out)  # #3 still needs it
+
+    def test_refetch_takes_what_changed_on_github(self):
+        self.scenario()  # ratings.json renames M1 and moves #1 nowhere new, #2 into "M2 · Next"
+        state = self.github()
+        done = state["milestones"][1]
+        done.update(title="Done, kept", description="by hand", due_on="2027-03-01T08:00:00Z")
+        items = {i["number"]: i for i in state["issues"]}
+        items[1]["milestone"] = None
+        items[3]["milestone"] = {"number": 1, "title": "M1 · Old name"}
+        with open(self.state, "w") as handle:
+            json.dump(state, handle)
+        again = self.run_cmd()
+        out = again.stdout.decode("utf-8")
+        self.assertEqual(again.returncode, 0, again.stderr)
+        notes = [l for l in out.splitlines() if "from GitHub" in l]
+        self.assertTrue(any("#1" in l for l in notes) and any("#3" in l for l in notes), out)
+        self.assertTrue(any("Done, kept" in l for l in notes), out)
+        ratings = self.stored("ratings.json")
+        entry = [m for m in ratings["milestones"] if m["number"] == 2][0]
+        self.assertEqual((entry["title"], entry["description"], entry["due"]), ("Done, kept", "by hand", "2027-03-01"))
+        self.assertEqual(ratings["milestones"][0]["title"], "M1 · New name")  # unchanged on GitHub: the plan stays
+        self.assertEqual(ratings["ratings"]["1"]["milestone"], None)
+        self.assertEqual(ratings["ratings"]["3"]["milestone"], "M1 · New name")
+        self.assertEqual(ratings["ratings"]["2"]["milestone"], "M2 · Next")
+        plan = triage.build_plan(self.stored("issues.json"), ratings)
+        self.assertEqual([c["number"] for c in plan["issues"] if c["milestone"]], [2])
+        self.assertEqual([u["number"] for u in plan["update"]], [1])
+
+    def test_refetch_without_previous_issues_takes_github(self):
+        for previous in (None, "{not json"):
+            with self.subTest(previous=previous):
+                self.setUp()
+                self.scenario()
+                path = os.path.join(self.out, "issues.json")
+                os.remove(path)
+                if previous:
+                    with open(path, "w") as handle:
+                        handle.write(previous)
+                again = self.run_cmd()
+                self.assertEqual(again.returncode, 0, again.stderr)
+                self.assertIn("from GitHub", again.stdout.decode("utf-8"))
+                ratings = self.stored("ratings.json")
+                self.assertEqual(ratings["milestones"][0]["title"], "M1 · Old name")
+                self.assertEqual(ratings["ratings"]["2"]["milestone"], "Done")
+                self.assertEqual(ratings["milestones"][-1]["title"], "M2 · Next")  # a new one is no GitHub value
+
+    def test_hand_label_in_reused_dir_needs_a_new_rating(self):
+        self.scenario()
+        state = self.github()
+        five = [i for i in state["issues"] if i["number"] == 5][0]
+        five["labels"] = [{"name": "importance: medium"}, {"name": "urgency: low"}, {"name": "size: M"}]
+        with open(self.state, "w") as handle:
+            json.dump(state, handle)
+        again = self.run_cmd()
+        self.assertIn("#5\tcorrected", again.stdout.decode("utf-8"))
+        out = self.apply()
+        self.assertEqual(self.code, 1, out)
+        self.assertIn("set by hand", out)
+        data = self.stored("ratings.json")
+        data["ratings"]["5"]["importance"] = "medium"
+        self.save("ratings.json", data)
+        self.listing()
+
+    def test_every_stop_asks_for_a_new_yes(self):
+        out = self.meanwhile(lambda s, i: i[2].update(title="Move me, please"))
+        self.assertEqual(self.code, 1, out)
+        self.assertIn(NEW_YES, out)
+        self.setUp()
+        self.scenario()
+        _, good = self.listing()
+        self.apply(good)
+        again = self.apply(good)
+        self.assertEqual(self.code, 1)
+        self.assertIn(NEW_YES, again + self.err)
+
+    def test_created_meanwhile_stops_with_a_hint(self):
+        for name, change in (("label", lambda s, i: s["labels"].append(
+                {"name": "importance: low", "color": "000000", "description": ""})),
+                ("milestone", lambda s, i: s["milestones"].append(
+                    {"number": 7, "title": "M2 · Next", "description": "", "due_on": None, "state": "open"}))):
+            with self.subTest(name):
+                self.setUp()
+                out = self.meanwhile(change)
+                self.assertEqual(self.code, 1, out)
+                self.assertIn("FAILED at: create " + name, out)
+                self.assertIn("probably created it meanwhile", out)
+
+    def test_undo_lines_go_to_a_file(self):
+        for fail in (None, 6):
+            with self.subTest(fail=fail):
+                self.setUp()
+                self.scenario(**({"fail_on_write": fail} if fail else {}))
+                _, good = self.listing()
+                out = self.apply(good)
+                path = os.path.join(self.out, "undo-%s.sh" % good)
+                self.assertIn(path, out.split("undo: ")[-1])  # printed after the last undo line
+                with open(path, encoding="utf-8") as handle:
+                    lines = handle.read().splitlines()
+                self.assertTrue(lines[0].startswith("# ") and "last line up" in lines[0], lines[0])
+                printed = [l[len("undo: "):] for l in out.splitlines() if l.startswith("undo: ")]
+                self.assertTrue(printed)
+                self.assertEqual([l for l in lines if not l.startswith("#")], printed)
+
+    def test_missing_gh_marks_nothing_used(self):
+        self.scenario()
+        _, good = self.listing()
+        empty = os.path.join(self.tmp, "empty")
+        os.makedirs(empty)
+        done = subprocess.run([sys.executable, SCRIPT, "apply", "--dir", self.out, "--approved", good],
+                              env=dict(self.env(), PATH=empty), capture_output=True, check=False)
+        err = done.stderr.decode("utf-8")
+        self.assertNotEqual(done.returncode, 0)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(len(err.strip().splitlines()), 1, err)
+        self.assertNotIn("used", self.stored("issues.json"))
 
 
 if __name__ == "__main__":
