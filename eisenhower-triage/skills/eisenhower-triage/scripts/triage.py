@@ -266,8 +266,8 @@ SIZES = ("XS", "S", "M", "L", "XL")
 WHO = ("agent", "owner", "waiting")
 VERDICTS = ("close", "keep")
 TEXT_FIELDS = ("importance_why", "urgency_why", "waiting_for", "verdict_why", "reopen_when")
-CODE_SPAN = re.compile(r"(`+).+?\1", re.DOTALL)
-MENTION = re.compile(r"(?<![\w@])@\w[\w-]*")
+CODE_SPAN = re.compile(r"(?<!`)(`+)(?!`).+?(?<!`)\1(?!`)", re.DOTALL)  # opening and closing runs of equal length
+MENTION = re.compile(r"(?<![\w@])@[A-Za-z0-9][\w-]*")  # a GitHub login starts with a letter or digit
 STAGE_NUMBER = re.compile(r"^M?(\d+(?:\.\d+)*)(?=$|[\s·:.])")
 STAGE_LETTER = re.compile(r"^([A-Za-z])\s*[·:.]")
 ROWS = (("now", "Now"), ("plan", "Planned"), ("quick", "Quick"), ("neither", "Neither"))
@@ -777,8 +777,9 @@ def command(*args) -> str:
 
 def steps(plan: dict, keep) -> list:
     """The writes in order: labels, milestones, issues (labels, milestone, comment, close), closing
-    milestones. Each has `what`, method, path, body, the issue it touches, and its undo lines (a
-    function of GitHub's answer where the undo needs a new id); keep(body) saves a body in DIR."""
+    milestones. Each has `what`, method, path, body, the issue it touches, and its undo lines, or a
+    function that makes them once the write is done: where the undo needs GitHub's answer (a new id)
+    or a body file, which keep(body) saves in DIR only for a step that ran."""
     base, show = "repos/" + plan["repo"], printable_json
     out = []
 
@@ -796,7 +797,7 @@ def steps(plan: dict, keep) -> list:
         path = "%s/milestones/%d" % (base, item["number"])
         old = {k: item["old"].get(k) for k in item["change"]}
         add("update milestone %d %s" % (item["number"], show(item["old"]["title"])), "PATCH", path, item["change"],
-            [command("-X", "PATCH", path, "--input", keep(old))])
+            lambda r, path=path, old=old: [command("-X", "PATCH", path, "--input", keep(old))])
     for change in plan["issues"]:
         number, path = change["number"], "%s/issues/%d" % (base, change["number"])
         head = "#%d %s: " % (number, show(change["title"]))
@@ -806,7 +807,8 @@ def steps(plan: dict, keep) -> list:
                 [command("-X", "DELETE", "%s/labels/%s" % (path, quote(n, safe=""))) for n in change["add"]], number)
         for name in change["remove"]:
             add(head + "remove label " + show(name), "DELETE", "%s/labels/%s" % (path, quote(name, safe="")), None,
-                [command("-X", "POST", path + "/labels", "--input", keep({"labels": [name]}))], number)
+                lambda r, path=path, name=name: [
+                    command("-X", "POST", path + "/labels", "--input", keep({"labels": [name]}))], number)
         mile = change["milestone"]
         if mile:
             back = "milestone=%s" % (mile["old"] if mile["old"] is not None else "null")
@@ -817,7 +819,8 @@ def steps(plan: dict, keep) -> list:
         if comment and comment["id"]:
             target = "%s/issues/comments/%d" % (base, comment["id"])
             add(head + comment_step(comment), "PATCH", target, {"body": comment["body"]},
-                [command("-X", "PATCH", target, "--input", keep({"body": comment["old"]}))], number)
+                lambda r, target=target, old=comment["old"]: [
+                    command("-X", "PATCH", target, "--input", keep({"body": old}))], number)
         elif comment:
             add(head + comment_step(comment), "POST", path + "/comments", {"body": comment["body"]},
                 lambda r: [command("-X", "DELETE", "%s/issues/comments/%d" % (base, r["id"]))], number)
@@ -910,7 +913,7 @@ def execute(args, issues: dict, ratings: dict, plan: dict, run_id: str) -> None:
                     continue
                 left = read(step["path"]).get("open_issues")
                 if left != 0:
-                    held.append("%s: left open, %s open issues still in it" % (step["what"], left))
+                    held.append("%s: left open, %s open issues or pull requests still in it" % (step["what"], left))
                     continue
             body = step["body"]
             if step.get("new_milestone") and body["milestone"] is None:

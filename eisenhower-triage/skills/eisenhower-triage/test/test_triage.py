@@ -587,10 +587,12 @@ class Show(unittest.TestCase):
         self.assertFalse(triage.well_formed(dict(RATING, quadrant=5, labels=[], content="x", seen=0)))
 
     def test_mentions(self):
-        for text in ("`x`@bob", "a`x`@bob", "see .@bob", "/@bob", "@bob", "(@bob)", "a `b` c @d"):
+        for text in ("`x`@bob", "a`x`@bob", "see .@bob", "/@bob", "@bob", "(@bob)", "a `b` c @d",
+                     "`@bob``", "``@bob`", "``@bob```", "```@bob``", "`a`` @bob", "@b0b"):
             with self.subTest(text):
                 self.assertTrue(triage.mentions(text), text)
-        for text in ("user@example.org", "`@a` fine", "``@a``", "no mention", None):
+        for text in ("user@example.org", "`@a` fine", "``@a``", "```@a```", "`` `@a` ``", "``@a`` and `x`", "`a`` @b ``c`",
+                     "@ü", "@-x", "@_x", "no mention", None):
             with self.subTest(text):
                 self.assertFalse(triage.mentions(text), text)
 
@@ -978,6 +980,13 @@ class Apply(FakeGitHub, unittest.TestCase):
         self.assertEqual(self.code, 1, out)
         self.assertNotIn(("PATCH", "repos/o/n/milestones/2"), [(c["method"], c["path"]) for c in self.writes()])
         self.assertIn('"Done"', out)
+        self.assertIn("open issues or pull requests", out)
+
+    def test_no_undo_file_for_a_step_that_never_ran(self):
+        self.scenario(fail_on_write=1)
+        out = self.approve()
+        self.assertEqual(self.code, 1, out)
+        self.assertEqual([f for f in os.listdir(self.out) if f.startswith("undo-")], [])
 
     def test_copied_marker_is_not_overwritten(self):
         one = issue(1)
