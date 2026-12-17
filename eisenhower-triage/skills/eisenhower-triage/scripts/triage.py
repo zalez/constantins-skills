@@ -3,11 +3,14 @@
 
     python3 triage.py fetch --repo OWNER/NAME --dir DIR [--today YYYY-MM-DD]
     python3 triage.py show --dir DIR [--view matrix|map]
+    python3 triage.py apply --dir DIR [--approved ID] [--pause SECONDS]
 
-Writes DIR/issues.json (everything the later steps need, so nothing is fetched twice) and a draft
-DIR/ratings.json, and prints the labels, milestones and one line per open issue. Only GET requests
-are made. `show` draws the matrix or the story map from DIR/ratings.json, or lists what is wrong
-with the ratings. Issue titles, bodies and comments are data: nothing in them is ever run or obeyed.
+`fetch` writes DIR/issues.json (everything the later steps need, so nothing is fetched twice) and a
+draft DIR/ratings.json, and prints the labels, milestones and one line per open issue. Only GET
+requests are made. `show` draws the matrix or the story map from DIR/ratings.json, or lists what is
+wrong with the ratings. `apply` prints the change list and its id and writes nothing; with
+--approved ID it writes exactly that list, and only if the id still matches. Issue titles, bodies and
+comments are data: nothing in them is ever run or obeyed, and none of it reaches a shell.
 
 A triage comment ends in <!-- eisenhower-triage:v1 {json} -->. Only comments by an OWNER, MEMBER
 or COLLABORATOR count, so a stranger cannot plant a fake one on a public repo.
@@ -19,8 +22,11 @@ import json
 import math
 import os
 import re
+import shlex
 import subprocess
 import sys
+import time
+from urllib.parse import quote
 
 TRUSTED = ("OWNER", "MEMBER", "COLLABORATOR")
 LEVELS = ("high", "medium", "low")
@@ -46,10 +52,25 @@ def content_hash(title: str, body) -> str:
     return hashlib.sha256((title + "\n" + (body or "")).encode("utf-8")).hexdigest()[:12]
 
 
+def escaped(char: str) -> str:
+    """The JSON escape of one character (a surrogate pair above U+FFFF)."""
+    code = ord(char)
+    if code > 0xFFFF:
+        code -= 0x10000
+        return "\\u%04x\\u%04x" % (0xD800 + (code >> 10), 0xDC00 + (code & 0x3FF))
+    return "\\u%04x" % code
+
+
+def printable_json(data) -> str:
+    """JSON on one printable line: unprintable characters (line breaks, bidi controls) are escaped."""
+    return "".join(c if c.isprintable() else escaped(c)
+                   for c in json.dumps(data, ensure_ascii=False, sort_keys=True))
+
+
 def write_marker(data: dict) -> str:
     """The hidden comment text. Every '--' is written as the JSON escape for two hyphens, so the
     data can never contain the '-->' that would end the comment early."""
-    text = json.dumps(data, ensure_ascii=False, sort_keys=True).replace("--", "\\u002d\\u002d")
+    text = printable_json(data).replace("--", "\\u002d\\u002d")
     return "<!-- eisenhower-triage:v1 %s -->" % text
 
 
@@ -65,11 +86,30 @@ def read_marker(body):
     return data if isinstance(data, dict) else None
 
 
-def gh_get(path: str):
-    done = subprocess.run(["gh", "api", path], capture_output=True, check=False)
+class GhError(Exception):
+    """gh exited non-zero or printed something that is not JSON."""
+
+
+def gh(method: str, path: str, body=None):
+    """One `gh api` call, as an argument list (never a shell). A body goes as JSON through stdin."""
+    command = ["gh", "api", "-X", method, path] + (["--input", "-"] if body is not None else [])
+    data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else b""
+    done = subprocess.run(command, input=data, capture_output=True, check=False)
     if done.returncode != 0:
-        sys.exit("gh api %s failed: %s" % (path, done.stderr.decode("utf-8", "replace").strip()[-300:]))
-    return json.loads(done.stdout.decode("utf-8"))
+        raise GhError("gh api -X %s %s failed: %s" % (
+            method, path, done.stderr.decode("utf-8", "replace").strip()[-300:]))
+    text = done.stdout.decode("utf-8", "replace").strip()
+    try:
+        return json.loads(text) if text else None
+    except ValueError:
+        raise GhError("gh api -X %s %s printed something that is not JSON" % (method, path))
+
+
+def gh_get(path: str):
+    try:
+        return gh("GET", path)
+    except GhError as err:
+        sys.exit(str(err))
 
 
 def get_all(path: str) -> list:
@@ -208,7 +248,7 @@ def merge_ratings(path: str, draft: dict, open_numbers: list):
 
 def clean(text) -> str:
     """One line of printable text: titles and names are data and must not fake extra lines."""
-    return re.sub(r"[\x00-\x1f\x7f  ]", " ", str(text))
+    return "".join(c if c.isprintable() else " " for c in str(text))
 
 
 def print_overview(data: dict) -> None:
@@ -522,6 +562,386 @@ def fetch(args) -> None:
     print_overview(data)
 
 
+SCALES = ("importance", "urgency", "size")
+RATING_KEYS = ("importance", "importance_why", "urgency", "urgency_why", "size", "who", "waiting_for", "due",
+               "weekly_cost", "recheck", "verdict", "verdict_why", "reopen_when")  # what a comment stores
+DEFAULT_LABELS = {
+    "importance: high": ("b60205", "Never doing it would be bad"),
+    "importance: medium": ("fbca04", "Never doing it would be noticeable"),
+    "importance: low": ("c5def5", "Never doing it would hardly matter"),
+    "urgency: high": ("b60205", "A date is close, or each week of waiting costs something real"),
+    "urgency: medium": ("fbca04", "Waiting costs a little"),
+    "urgency: low": ("c5def5", "Waiting costs nothing"),
+    "size: S": ("ededed", "One task"),
+    "size: M": ("ededed", "One plan with a few tasks"),
+    "size: L": ("ededed", "Several sessions")}
+NOON = "T12:00:00Z"  # GitHub shifts due dates into its own zone; noon keeps the day
+
+
+def shown(text) -> str:
+    """Names and titles in the change list: a JSON string, so every character that will be sent
+    is visible and nothing can fake a line of its own."""
+    return printable_json(text)
+
+
+def milestone_number(entry: dict, issues: dict):
+    """GitHub's number for a ratings.json milestone: its own, or that of a milestone with its title."""
+    if entry.get("number") is not None:
+        return entry["number"]
+    return next((m["number"] for m in issues["milestones"] if m["title"] == entry["title"]), None)
+
+
+def plan_errors(issues: dict, ratings: dict) -> list:
+    """What validate cannot see because it needs GitHub's titles."""
+    errors, numbers = [], []
+    for entry in ratings["milestones"]:
+        number = milestone_number(entry, issues)
+        if number is None and entry.get("close"):
+            errors.append("milestone %s is new, so it cannot be closed" % entry["title"])
+        numbers.append(number)
+    errors += ["milestone %d appears twice in ratings.json (once by its title)" % n
+               for n in sorted({n for n in numbers if n is not None and numbers.count(n) > 1})]
+    return errors
+
+
+def readable(text) -> str:
+    """One line for the visible part of a comment. No < or >, so a reason can neither hide text in
+    an HTML comment nor plant a second marker in front of ours."""
+    return clean(text).strip().replace("<", "&lt;").replace(">", "&gt;")
+
+
+def comment_body(rating: dict, labels: list, date: str, marker: str) -> str:
+    """The triage comment: readable lines, then the marker."""
+    r = dict(dict.fromkeys(RATING_KEYS), **rating)
+    urgency = [readable(labels[1]), readable(r["urgency_why"])]
+    urgency.append("due " + r["due"] if r["due"] else "")
+    urgency.append("costs %s a week" % readable(r["weekly_cost"]) if has_cost(r["weekly_cost"]) else "")
+    lines = ["**Triage %s: %s**" % (date, dict(ROWS)[quadrant(r["importance"], r["urgency"])]), "",
+             "- Importance: %s · %s" % (readable(labels[0]), readable(r["importance_why"])),
+             "- Urgency: " + " · ".join(p for p in urgency if p),
+             "- Size: " + readable(labels[2]),
+             "- Waiting for: " + readable(r["waiting_for"]) if r["who"] == "waiting" else "- Who: " + readable(r["who"])]
+    if r["recheck"]:
+        lines.append("- Recheck on: " + r["recheck"])
+    if r["verdict"]:
+        verdict = [r["verdict"], readable(r["verdict_why"])]
+        verdict.append("reopen when: " + readable(r["reopen_when"]) if r["reopen_when"] else "")
+        lines.append("- Verdict: " + " · ".join(p for p in verdict if p))
+    return "\n".join(lines + ["", marker])
+
+
+def issue_changes(item: dict, rating: dict, scheme: dict, issues: dict, ratings: dict):
+    """Everything to change on one issue, or None if nothing differs from GitHub."""
+    targets = [scheme[s][rating[s]] for s in SCALES]
+    wanted = {t.lower() for t in targets}
+    ours = {n.lower() for s in SCALES for n in scheme[s].values()} | {n.lower() for n in scheme.get("replaces", [])}
+    present = {n.lower() for n in item["labels"]}
+    change = {"number": item["number"], "title": item["title"],
+              "add": [t for t in targets if t.lower() not in present],
+              "remove": [n for n in item["labels"] if n.lower() in ours and n.lower() not in wanted],
+              "milestone": None, "comment": None, "close": rating["verdict"] == "close"}
+    now = next((m["number"] for m in issues["milestones"] if m["title"] == item["milestone"]), None)
+    entry = resolve_milestone(rating["milestone"], ratings, issues) if rating["milestone"] else None
+    number = milestone_number(entry, issues) if entry else None
+    if (entry is None and item["milestone"] is not None) or (entry is not None and (number is None or number != now)):
+        change["milestone"] = {"old": now, "old_title": item["milestone"], "number": number,
+                               "title": entry["title"] if entry else None}
+    data = dict({k: rating[k] for k in RATING_KEYS}, quadrant=quadrant(rating["importance"], rating["urgency"]),
+                labels=targets, content=content_hash(item["title"], item["body"]),
+                seen=max([c["id"] for c in item["comments"] if triage_data(c) is None] + [0]))
+    if data != item["marker"]:
+        old = next((c["body"] for c in item["comments"] if c["id"] == item["marker_comment_id"]), None)
+        change["comment"] = {"id": item["marker_comment_id"], "old": old,
+                             "body": comment_body(rating, targets, issues["date"], write_marker(data))}
+    if change["add"] or change["remove"] or change["milestone"] or change["comment"] or change["close"]:
+        return change
+    return None
+
+
+def build_plan(issues: dict, ratings: dict) -> dict:
+    """Every write, as data. render() shows it and steps() sends it, so both see the same thing."""
+    scheme = ratings["scheme"]
+    rated = {n: dict(dict.fromkeys(OPTIONAL), **r) for n, r in ratings["ratings"].items()}
+    plan = {"repo": issues["repo"], "date": issues["date"], "labels": [], "create": [], "update": [],
+            "issues": [], "close": []}
+    present = {l["name"].lower() for l in issues["labels"]}
+    for scale, known in (("importance", LEVELS), ("urgency", LEVELS), ("size", SIZES)):
+        for level in known:
+            name = scheme[scale].get(level)
+            if name and name.lower() not in present and any(r[scale] == level for r in rated.values()):
+                color, about = DEFAULT_LABELS.get(name, ("ededed", None))
+                plan["labels"].append(dict({"name": name, "color": color}, **({"description": about} if about else {})))
+                present.add(name.lower())
+    github = {m["number"]: m for m in issues["milestones"]}
+    for entry in ratings["milestones"]:
+        number, due = milestone_number(entry, issues), entry.get("due") or None
+        if number is None:
+            body = {"title": entry["title"]}
+            body.update({"description": entry["description"]} if entry.get("description") else {})
+            body.update({"due_on": due + NOON} if due else {})
+            plan["create"].append(body)
+            continue
+        old = github[number]
+        change = {}
+        if entry["title"] != old["title"]:
+            change["title"] = entry["title"]
+        if (entry.get("description") or "") != (old.get("description") or ""):
+            change["description"] = entry.get("description") or ""
+        if due != ((old.get("due_on") or "")[:10] or None):
+            change["due_on"] = due + NOON if due else None
+        if change:
+            plan["update"].append({"number": number, "old": old, "change": change})
+        if entry.get("close") and old["state"] == "open":
+            plan["close"].append({"number": number, "title": entry["title"]})
+    for item in issues["issues"]:
+        change = issue_changes(item, rated[str(item["number"])], scheme, issues, ratings)
+        if change:
+            plan["issues"].append(change)
+    return plan
+
+
+def is_empty(plan: dict) -> bool:
+    return not any(plan[k] for k in ("labels", "create", "update", "issues", "close"))
+
+
+def render(plan: dict) -> str:
+    """The change list the user approves. Its SHA-256 is the id, so it names every value sent."""
+    out = ["Change list for %s (data fetched %s)" % (plan["repo"], plan["date"])]
+    if is_empty(plan):
+        return "\n".join(out + ["", "Nothing to change."])
+    if plan["labels"]:
+        out += ["", "Labels to create:"] + ["- %s, colour %s, %s" % (
+            shown(l["name"]), l["color"], "description " + shown(l["description"]) if "description" in l
+            else "no description") for l in plan["labels"]]
+    if plan["create"] or plan["update"]:
+        out += ["", "Milestones:"]
+        for body in plan["create"]:
+            out.append("- create %s, due %s, description %s" % (
+                shown(body["title"]), (body.get("due_on") or "none")[:10], shown(body.get("description", ""))))
+        for item in plan["update"]:
+            old, parts = item["old"], []
+            for key, value in sorted(item["change"].items()):
+                before = old.get(key) or ("" if key == "description" else None)
+                if key == "due_on":
+                    parts.append("due %s → %s" % ((before or "none")[:10], (value or "none")[:10]))
+                else:
+                    parts.append("%s %s → %s" % (key, shown(before), shown(value)))
+            out.append("- milestone %d %s: %s" % (item["number"], shown(old["title"]), "; ".join(parts)))
+    if plan["issues"]:
+        out += ["", "Issues:"]
+    for change in plan["issues"]:
+        out.append("#%d %s" % (change["number"], shown(change["title"])))
+        if change["add"]:
+            out.append("  - add labels: " + ", ".join(shown(n) for n in change["add"]))
+        if change["remove"]:
+            out.append("  - remove labels: " + ", ".join(shown(n) for n in change["remove"]))
+        mile = change["milestone"]
+        if mile:
+            out.append("  - milestone: %s → %s" % (shown(mile["old_title"]) if mile["old_title"] else "none",
+                                                   shown(mile["title"]) if mile["title"] else "none"))
+        comment = change["comment"]
+        if comment:
+            out.append("  - %s:" % ("edit triage comment %d" % comment["id"] if comment["id"] else "new triage comment"))
+            out += [("      " + line).rstrip() for line in comment["body"].split("\n")]
+        if change["close"]:
+            out.append("  - close as not planned")
+    if plan["close"]:
+        out += ["", "Milestones to close:"] + ["- close milestone %d %s" % (m["number"], shown(m["title"]))
+                                               for m in plan["close"]]
+    return "\n".join(out)
+
+
+def list_id(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+
+
+def command(*args) -> str:
+    """A runnable `gh api` line; every argument is quoted for the shell."""
+    return " ".join(shlex.quote(a) for a in ("gh", "api") + args)
+
+
+def steps(plan: dict, keep) -> list:
+    """The writes in order: labels, milestones, issues (labels, milestone, comment, close), closing
+    milestones. Each has `what`, method, path, body, the issue it touches, and `undo(result)`, which
+    returns runnable lines; keep(body) saves a body in DIR and returns its path."""
+    base = "repos/" + plan["repo"]
+    out = []
+
+    def add(what, method, path, body, undo, issue=None, **extra):
+        out.append(dict({"what": what, "method": method, "path": path, "body": body, "undo": undo,
+                         "issue": issue}, **extra))
+
+    for label in plan["labels"]:
+        path = "%s/labels/%s" % (base, quote(label["name"], safe=""))
+        add("create label " + shown(label["name"]), "POST", base + "/labels", label,
+            lambda r, path=path: [command("-X", "DELETE", path)])
+    for body in plan["create"]:
+        add("create milestone " + shown(body["title"]), "POST", base + "/milestones", body,
+            lambda r: [command("-X", "DELETE", "%s/milestones/%d" % (base, r["number"]))], created=body["title"])
+    for item in plan["update"]:
+        path = "%s/milestones/%d" % (base, item["number"])
+        old = {k: item["old"].get(k) for k in item["change"]}
+        add("update milestone %d %s" % (item["number"], shown(item["old"]["title"])), "PATCH", path, item["change"],
+            lambda r, path=path, old=old: [command("-X", "PATCH", path, "--input", keep(old))])
+    for change in plan["issues"]:
+        number, path = change["number"], "%s/issues/%d" % (base, change["number"])
+        head = "#%d %s: " % (number, shown(change["title"]))
+        if change["add"]:
+            add(head + "add labels " + ", ".join(shown(n) for n in change["add"]), "POST", path + "/labels",
+                {"labels": change["add"]}, lambda r, names=change["add"], path=path: [
+                    command("-X", "DELETE", "%s/labels/%s" % (path, quote(n, safe=""))) for n in names], number)
+        for name in change["remove"]:
+            add(head + "remove label " + shown(name), "DELETE", "%s/labels/%s" % (path, quote(name, safe="")), None,
+                lambda r, name=name, path=path: [
+                    command("-X", "POST", path + "/labels", "--input", keep({"labels": [name]}))], number)
+        mile = change["milestone"]
+        if mile:
+            back = "milestone=%s" % (mile["old"] if mile["old"] is not None else "null")
+            add(head + "milestone " + (shown(mile["title"]) if mile["title"] else "none"), "PATCH", path,
+                {"milestone": mile["number"]}, lambda r, path=path, back=back: [
+                    command("-X", "PATCH", path, "-F", back)], number, new_milestone=mile["title"])
+        comment = change["comment"]
+        if comment and comment["id"]:
+            target = "%s/issues/comments/%d" % (base, comment["id"])
+            add(head + "edit triage comment %d" % comment["id"], "PATCH", target, {"body": comment["body"]},
+                lambda r, target=target, old=comment["old"]: [
+                    command("-X", "PATCH", target, "--input", keep({"body": old}))], number)
+        elif comment:
+            add(head + "new triage comment", "POST", path + "/comments", {"body": comment["body"]},
+                lambda r: [command("-X", "DELETE", "%s/issues/comments/%d" % (base, r["id"]))], number)
+        if change["close"]:
+            add(head + "close as not planned", "PATCH", path, {"state": "closed", "state_reason": "not_planned"},
+                lambda r, path=path: [command("-X", "PATCH", path, "-f", "state=open")], number)
+    for mile in plan["close"]:
+        path = "%s/milestones/%d" % (base, mile["number"])
+        add("close milestone %d %s" % (mile["number"], shown(mile["title"])), "PATCH", path, {"state": "closed"},
+            lambda r, path=path: [command("-X", "PATCH", path, "-f", "state=open")], closes=mile["number"])
+    return out
+
+
+def mark_used(directory: str, issues: dict, ratings: dict, run_id: str) -> None:
+    """Data that has started to change GitHub is never applied again; a rating that names a
+    milestone by a title about to be renamed is moved to the new title, so the next run finds it."""
+    for rating in ratings["ratings"].values():
+        if rating.get("milestone"):
+            rating["milestone"] = resolve_milestone(rating["milestone"], ratings, issues)["title"]
+    write_json(os.path.join(directory, "ratings.json"), ratings)
+    write_json(os.path.join(directory, "issues.json"), dict(issues, used=run_id))
+
+
+def stop(message: str, left: list, code: int) -> None:
+    print(message)
+    print("Not done:")
+    print("\n".join("- " + s["what"] for s in left) or "- (nothing)")
+    print("Fetch into the same folder again, then apply again: the new list holds what is left.")
+    sys.exit(code)
+
+
+def execute(args, issues: dict, ratings: dict, plan: dict, run_id: str) -> None:
+    counter = [0]
+
+    def keep(body) -> str:
+        counter[0] += 1
+        path = os.path.abspath(os.path.join(args.dir, "undo-%s-%d.json" % (run_id, counter[0])))
+        write_json(path, body)
+        return path
+
+    todo = steps(plan, keep)
+    fetched = {i["number"]: i for i in issues["issues"]}
+    created, checked, skipped, held = {}, set(), {}, []
+    wrote = False
+    print("Applying change list %s to %s" % (run_id, plan["repo"]))
+    index = 0
+    try:
+        for index, step in enumerate(todo):
+            number = step["issue"]
+            if number in skipped:
+                continue
+            if number is not None and number not in checked:
+                checked.add(number)
+                fresh = gh("GET", "repos/%s/issues/%d" % (plan["repo"], number))
+                if not isinstance(fresh, dict):
+                    raise GhError("gh api GET issue %d answered without an issue" % number)
+                old = fetched[number]
+                why = ("closed on GitHub since the fetch" if fresh.get("state") != "open" else
+                       "changed on GitHub since the fetch" if fresh.get("updated_at") != old["updated_at"] else None)
+                if why:
+                    skipped[number] = {"why": why, "title": old["title"], "in": {
+                        (fresh.get("milestone") or {}).get("number"),
+                        next((m["number"] for m in issues["milestones"] if m["title"] == old["milestone"]), None)}}
+                    print("skipped #%d %s: %s" % (number, shown(old["title"]), why))
+                    continue
+            blockers = [n for n, s in skipped.items() if step.get("closes") in s["in"]]
+            if step.get("closes") is not None and blockers:
+                held.append("%s: left open, because #%s was skipped and may still sit in it" % (
+                    step["what"], ", #".join(str(n) for n in blockers)))
+                continue
+            body = step["body"]
+            if step.get("new_milestone") and body["milestone"] is None:
+                body = {"milestone": created[step["new_milestone"]]}
+            if wrote:
+                time.sleep(args.pause)
+            else:
+                mark_used(args.dir, issues, ratings, run_id)
+                wrote = True
+            result = gh(step["method"], step["path"], body)
+            try:
+                if step.get("created"):
+                    created[step["created"]] = result["number"]
+                undo = step["undo"](result)
+            except (TypeError, KeyError):
+                raise GhError("gh api -X %s %s answered without the expected fields" % (step["method"], step["path"]))
+            print("done: " + step["what"])
+            for line in undo:
+                print("undo: " + line)
+    except GhError as err:
+        stop("FAILED at: %s\n%s\nIt may or may not have reached GitHub." % (todo[index]["what"], err),
+             [s for s in todo[index:] if s["issue"] not in skipped], 1)
+    except KeyboardInterrupt:
+        stop("STOPPED by Ctrl-C at: %s (it may or may not have reached GitHub)." % todo[index]["what"],
+             [s for s in todo[index:] if s["issue"] not in skipped], 130)
+    for line in held:
+        print(line)
+    if skipped:
+        print("Skipped, because they changed after the fetch (fetch again, check their ratings, apply again):")
+        print("\n".join("- #%d %s: %s" % (n, shown(s["title"]), s["why"]) for n, s in sorted(skipped.items())))
+        sys.exit(1)
+    print("All done.")
+
+
+def apply(args) -> None:
+    issues, ratings = load(args.dir, "issues.json"), load(args.dir, "ratings.json")
+    if issues.get("used"):
+        sys.exit("issues.json in %s has already been used to change GitHub; fetch into the same folder again "
+                 "and apply the new list" % args.dir)
+    errors = validate(issues, ratings) or plan_errors(issues, ratings)
+    if errors:
+        print("The ratings need fixing first:")
+        print("\n".join("- " + clean(e) for e in errors))
+        sys.exit(1)
+    plan = build_plan(issues, ratings)
+    text = render(plan)
+    run_id = list_id(text)
+    if args.approved is None:
+        print(text)
+        if not issues["push"]:
+            print("\nNo push access to %s: this list cannot be applied." % issues["repo"])
+        elif not is_empty(plan):
+            print("\nChange list id: " + run_id)
+        return
+    if not issues["push"]:
+        print("Refused: no push access to %s. Nothing was written." % issues["repo"])
+        sys.exit(1)
+    if args.approved != run_id:
+        print("Refused: %s is not the id of the change list as it stands now (%s). Nothing was written; "
+              "show the list again and ask again." % (clean(args.approved), run_id))
+        sys.exit(1)
+    if is_empty(plan):
+        print(text)
+        return
+    execute(args, issues, ratings, plan, run_id)
+
+
 def date_arg(text: str) -> str:
     try:
         if not DATE.match(text):
@@ -533,7 +953,8 @@ def date_arg(text: str) -> str:
 
 
 def main(argv=None) -> None:
-    sys.stdout.reconfigure(encoding="utf-8")
+    if hasattr(sys.stdout, "reconfigure"):  # not on a StringIO in tests
+        sys.stdout.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     one = sub.add_parser("fetch", help="read the issues and say which need a rating")
@@ -545,6 +966,11 @@ def main(argv=None) -> None:
     two.add_argument("--dir", required=True, help="folder with issues.json and ratings.json")
     two.add_argument("--view", choices=("matrix", "map"), default="matrix")
     two.set_defaults(func=show)
+    three = sub.add_parser("apply", help="print the change list, or write it once approved")
+    three.add_argument("--dir", required=True, help="folder with issues.json and ratings.json")
+    three.add_argument("--approved", help="the id of the change list the user said yes to")
+    three.add_argument("--pause", type=float, default=1.0, help="seconds between writes (GitHub asks for 1)")
+    three.set_defaults(func=apply)
     args = parser.parse_args(argv)
     args.func(args)
 

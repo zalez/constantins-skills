@@ -1,4 +1,6 @@
 """Fixtures are invented; the fake gh serves them, so no real GitHub call is ever made."""
+import contextlib
+import io
 import json
 import os
 import re
@@ -6,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(HERE, "..", "scripts", "triage.py")
@@ -39,7 +42,9 @@ def human_comment(comment_id, assoc="OWNER"):
     return {"id": comment_id, "user": {"login": "someone"}, "author_association": assoc, "body": "hello"}
 
 
-class Fetch(unittest.TestCase):
+class FakeGitHub:
+    """A temp folder, the fake gh on PATH, and helpers to run fetch against a fixture."""
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -54,18 +59,21 @@ class Fetch(unittest.TestCase):
         self.log = os.path.join(self.tmp, "log.jsonl")
         self.out = os.path.join(self.tmp, "out")
 
-    def write_state(self, issues, comments=None, push=True, milestones=(), labels=()):
+    def write_state(self, issues, comments=None, push=True, milestones=(), labels=(), **extra):
         with open(self.state, "w") as handle:
-            json.dump({"repo": "o/n", "private": False, "push": push, "issues": issues,
-                       "comments": {str(k): v for k, v in (comments or {}).items()},
-                       "milestones": list(milestones),
-                       "labels": [{"name": n, "color": "ffffff", "description": ""} for n in labels]}, handle)
+            json.dump(dict({"repo": "o/n", "private": False, "push": push, "issues": issues,
+                            "comments": {str(k): v for k, v in (comments or {}).items()},
+                            "milestones": list(milestones),
+                            "labels": [{"name": n, "color": "ffffff", "description": ""} for n in labels]},
+                           **extra), handle)
+
+    def env(self):
+        return dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"],
+                    FAKE_GH_STATE=self.state, FAKE_GH_LOG=self.log)
 
     def run_cmd(self, repo="o/n", today=TODAY):
-        env = dict(os.environ, PATH=self.bin + os.pathsep + os.environ["PATH"],
-                   FAKE_GH_STATE=self.state, FAKE_GH_LOG=self.log)
         return subprocess.run([sys.executable, SCRIPT, "fetch", "--repo", repo, "--dir", self.out,
-                               "--today", today], capture_output=True, env=env, check=False)
+                               "--today", today], capture_output=True, env=self.env(), check=False)
 
     def run_fetch(self, issues, comments=None, **kwargs):
         self.write_state(issues, comments, **kwargs)
@@ -83,6 +91,8 @@ class Fetch(unittest.TestCase):
         with open(os.path.join(self.out, name), encoding="utf-8") as handle:
             return json.load(handle)
 
+
+class Fetch(FakeGitHub, unittest.TestCase):
     def test_marker_round_trip(self):
         text = triage.write_marker({"why": "a --> b"})
         self.assertEqual(triage.read_marker(text), {"why": "a --> b"})
@@ -621,6 +631,406 @@ class OrderMilestones(unittest.TestCase):
         self.assertEqual(self.titles(("Code Health", {}), ("A better search", {}), ("M1", {})),
                          (["M1"], ["Code Health", "A better search"]))
         self.assertEqual(self.titles(("M3", {"close": True}), ("M1", {})), (["M1"], []))
+
+
+ID = re.compile(r"^Change list id: ([0-9a-f]{8})$", re.MULTILINE)
+REPO_LABELS = ["bug", "help wanted", "priority: P2", "importance: medium"] + list(SET_LABELS)
+MILESTONES = [{"number": 1, "title": "M1 · Old name", "description": "first", "due_on": "2026-12-31T08:00:00Z",
+               "state": "open"},
+              {"number": 2, "title": "Done", "description": "", "due_on": None, "state": "open"}]
+
+
+class Apply(FakeGitHub, unittest.TestCase):
+    """apply against the fake gh. Fixtures are invented."""
+
+    def scenario(self, **state):
+        """Five issues that cover every kind of change, and one that needs none."""
+        login = issue(1, title="Login fails", labels=["bug", "help wanted", "priority: P2"],
+                      milestone={"number": 1, "title": "M1 · Old name"})
+        move = issue(2, title="Move me", labels=[], milestone={"number": 2, "title": "Done"})
+        old = issue(3, title="Old idea", labels=["importance: medium"])
+        edit = issue(4, title="Has rating")
+        same = issue(5, title="Nothing to do")
+        comments = {4: [human_comment(7), triage_comment(40, edit, seen=7)],
+                    5: [triage_comment(50, same, seen=0)]}
+        self.run_fetch([login, move, old, edit, same], comments, milestones=MILESTONES,
+                       labels=REPO_LABELS, **state)
+        self.rate({1: dict(milestone="M1 · Old name"),  # GitHub's title, renamed in ratings.json
+                   2: dict(importance="medium", urgency="high", due="2026-12-24", size="S", milestone="M2 · Next"),
+                   3: dict(importance="low", urgency="low", size="S", verdict="close", verdict_why="nobody asked",
+                           reopen_when="a user asks"),
+                   4: dict(importance="medium", importance_why="less than we thought"),
+                   5: {}},
+                  milestones=[stage("M1 · New name", 1, description="first", due="2026-12-31"),
+                              stage("Done", 2, close=True),
+                              stage("M2 · Next", None, description="next", due="2027-01-31")],
+                  replaces=["priority: P2"])
+
+    def rate(self, ratings, milestones=None, replaces=None, scheme=None):
+        data = self.stored("ratings.json")
+        data["ratings"] = {str(n): dict(RATING, **r) for n, r in ratings.items()}
+        if milestones is not None:
+            data["milestones"] = milestones
+        if scheme is not None:
+            data["scheme"] = scheme
+        if replaces is not None:
+            data["scheme"]["replaces"] = replaces
+        self.save("ratings.json", data)
+        self.clear_log()
+
+    def save(self, name, data):
+        with open(os.path.join(self.out, name), "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False)
+
+    def clear_log(self):
+        open(self.log, "w").close()
+
+    def apply(self, approved=None, cwd=None):
+        cmd = [sys.executable, SCRIPT, "apply", "--dir", self.out, "--pause", "0"]
+        done = subprocess.run(cmd + (["--approved", approved] if approved else []), capture_output=True,
+                              env=self.env(), check=False, cwd=cwd)
+        self.code, self.err = done.returncode, done.stderr.decode("utf-8")
+        return done.stdout.decode("utf-8")
+
+    def listing(self):
+        out = self.apply()
+        self.assertEqual(self.code, 0, out + self.err)
+        found = ID.search(out)
+        self.assertTrue(found, out)
+        return out, found.group(1)
+
+    def approve(self):
+        out = self.apply(self.listing()[1])
+        return out
+
+    def calls(self):
+        with open(self.log) as handle:
+            return [json.loads(line) for line in handle]
+
+    def writes(self):
+        return [c for c in self.calls() if c["method"] != "GET"]
+
+    def github(self):
+        with open(self.state, encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def end_state(self, keep_reason=True):
+        """GitHub's state without ids and times, which differ between equivalent runs."""
+        s = self.github()
+        titles = {m["number"]: m["title"] for m in s["milestones"]}
+        return {"labels": sorted((l["name"], l.get("color"), l.get("description") or "") for l in s["labels"]),
+                "milestones": sorted((m["title"], m.get("description") or "", m.get("due_on"), m["state"])
+                                     for m in s["milestones"]),
+                "issues": sorted((i["number"], i.get("state"), i.get("state_reason") if keep_reason else None,
+                                  sorted(l["name"] for l in i["labels"]),
+                                  titles.get((i.get("milestone") or {}).get("number")),
+                                  [c["body"] for c in s["comments"].get(str(i["number"]), [])])
+                                 for i in s["issues"])}
+
+    def issue_labels(self, number):
+        item = [i for i in self.github()["issues"] if i["number"] == number][0]
+        return sorted(l["name"] for l in item["labels"])
+
+    def test_list_writes_nothing(self):
+        self.scenario()
+        out, _ = self.listing()
+        self.assertEqual({c["method"] for c in self.calls()}, set())  # not even a GET: all data is in DIR
+        for text in ('"importance: low"', "c5def5", "Never doing it would hardly matter", '"urgency: high"',
+                     '"size: S"', '"M2 · Next"', "2027-01-31", '"M1 · Old name"', '"M1 · New name"', '"Done"',
+                     '"priority: P2"', "**Triage 2026-12-17: Planned**", "eisenhower-triage:v1",
+                     "less than we thought", "close as not planned", '"Login fails"'):
+            self.assertIn(text, out)
+        self.assertNotIn("Nothing to do", out)  # issue 5 needs no change
+        self.assertNotIn('"bug"', out)
+        self.assertNotIn('"help wanted"', out)
+
+    def test_wrong_id_writes_nothing(self):
+        self.scenario()
+        _, good = self.listing()
+        bad = "%08x" % ((int(good, 16) + 1) % 2 ** 32)
+        out = self.apply(bad)
+        self.assertEqual(self.code, 1, out)
+        self.assertEqual(self.writes(), [])
+        self.assertNotIn("used", self.stored("issues.json"))
+
+    def test_no_push_writes_nothing(self):
+        self.scenario(push=False)
+        out = self.apply()
+        self.assertEqual(self.code, 0, out + self.err)
+        self.assertIn("cannot be applied", out)
+        self.assertIsNone(ID.search(out))
+        issues, ratings = self.stored("issues.json"), self.stored("ratings.json")
+        real = triage.list_id(triage.render(triage.build_plan(issues, ratings)))
+        out = self.apply(real)
+        self.assertEqual(self.code, 1, out)
+        self.assertIn("push", out + self.err)
+        self.assertEqual(self.writes(), [])
+
+    def test_invalid_ratings_write_nothing(self):
+        self.scenario()
+        _, good = self.listing()
+        data = self.stored("ratings.json")
+        del data["ratings"]["2"]
+        self.save("ratings.json", data)
+        out = self.apply(good)
+        self.assertEqual(self.code, 1, out)
+        self.assertIn("#2", out)
+        self.assertEqual(self.writes(), [])
+
+    def test_foreign_labels_survive(self):
+        self.scenario()
+        self.approve()
+        self.assertEqual(self.code, 0, self.err)
+        self.assertEqual(self.issue_labels(1), ["bug", "help wanted", "importance: high", "size: M", "urgency: low"])
+        self.assertEqual(self.issue_labels(4), ["importance: medium", "size: M", "urgency: low"])
+        self.assertNotIn("PUT", {c["method"] for c in self.calls()})
+        self.assertEqual([c["path"] for c in self.writes() if c["method"] == "DELETE"],
+                         ["repos/o/n/issues/1/labels/priority%3A%20P2",
+                          "repos/o/n/issues/3/labels/importance%3A%20medium",
+                          "repos/o/n/issues/4/labels/importance%3A%20high"])
+
+    def test_label_is_encoded(self):
+        scheme = {"importance": {"high": "importance/high", "medium": "importance/medium"},
+                  "urgency": {"high": "dringlich:jetzt", "low": "dringlich:später"},
+                  "size": {"S": "Größe S"}, "replaces": []}
+        one = issue(1, labels=["importance/high", "dringlich:später", "Größe S"])
+        self.run_fetch([one], labels=["importance/high", "dringlich:später", "Größe S"])
+        self.rate({1: dict(importance="medium", urgency="high", due="2026-12-20", size="S")}, scheme=scheme)
+        out = self.approve()
+        self.assertEqual(self.code, 0, out + self.err)
+        removed = [c["path"] for c in self.writes() if c["method"] == "DELETE"]
+        self.assertEqual(sorted(removed), ["repos/o/n/issues/1/labels/dringlich%3Asp%C3%A4ter",
+                                           "repos/o/n/issues/1/labels/importance%2Fhigh"])
+        self.assertEqual(self.issue_labels(1), ["Größe S", "dringlich:jetzt", "importance/medium"])
+
+    def test_labels_created_only_when_used_and_missing(self):
+        scheme = json.loads(json.dumps(SCHEME))
+        scheme["size"]["XL"] = "riesig"
+        one, two = issue(1, labels=["Importance: High"]), issue(2, labels=[])
+        self.run_fetch([one, two], labels=["Importance: High"])
+        self.rate({1: {}, 2: dict(size="XL")}, scheme=scheme)
+        out = self.approve()
+        self.assertEqual(self.code, 0, out + self.err)
+        created = [json.loads(c["body"]) for c in self.writes() if c["path"] == "repos/o/n/labels"]
+        self.assertEqual(created, [
+            {"name": "urgency: low", "color": "c5def5", "description": "Waiting costs nothing"},
+            {"name": "size: M", "color": "ededed", "description": "One plan with a few tasks"},
+            {"name": "riesig", "color": "ededed"}])
+        added = {c["path"]: json.loads(c["body"]) for c in self.writes() if c["path"].endswith("/labels")
+                 and "issues" in c["path"]}
+        self.assertEqual(added["repos/o/n/issues/1/labels"], {"labels": ["urgency: low", "size: M"]})
+
+    def test_order_and_methods(self):
+        self.scenario()
+        out = self.approve()
+        self.assertEqual(self.code, 0, out + self.err)
+        steps = [(c["method"], c["path"]) for c in self.calls()]
+        self.assertEqual(steps, [
+            ("POST", "repos/o/n/labels"), ("POST", "repos/o/n/labels"), ("POST", "repos/o/n/labels"),
+            ("POST", "repos/o/n/milestones"), ("PATCH", "repos/o/n/milestones/1"),
+            ("GET", "repos/o/n/issues/1"), ("POST", "repos/o/n/issues/1/labels"),
+            ("DELETE", "repos/o/n/issues/1/labels/priority%3A%20P2"), ("POST", "repos/o/n/issues/1/comments"),
+            ("GET", "repos/o/n/issues/2"), ("POST", "repos/o/n/issues/2/labels"), ("PATCH", "repos/o/n/issues/2"),
+            ("POST", "repos/o/n/issues/2/comments"),
+            ("GET", "repos/o/n/issues/3"), ("POST", "repos/o/n/issues/3/labels"),
+            ("DELETE", "repos/o/n/issues/3/labels/importance%3A%20medium"),
+            ("POST", "repos/o/n/issues/3/comments"), ("PATCH", "repos/o/n/issues/3"),
+            ("GET", "repos/o/n/issues/4"), ("POST", "repos/o/n/issues/4/labels"),
+            ("DELETE", "repos/o/n/issues/4/labels/importance%3A%20high"), ("PATCH", "repos/o/n/issues/comments/40"),
+            ("PATCH", "repos/o/n/milestones/2")])
+        bodies = [json.loads(c["body"]) if c["body"] else None for c in self.calls()]
+        self.assertEqual(bodies[17], {"state": "closed", "state_reason": "not_planned"})
+        self.assertEqual(bodies[22], {"state": "closed"})
+        self.assertEqual(bodies[3], {"title": "M2 · Next", "description": "next", "due_on": "2027-01-31T12:00:00Z"})
+        self.assertEqual(bodies[4], {"title": "M1 · New name"})
+        self.assertEqual(bodies[11], {"milestone": 3})
+        self.assertEqual(self.github()["milestones"][1]["state"], "closed")
+        self.assertEqual(out.count("undo: "), 19 + 6)  # one per write, one per added label beyond the first
+
+    def test_comment_is_edited_in_place(self):
+        self.scenario()
+        before = [c for c in self.github()["comments"]["4"] if c["id"] == 40][0]["body"]
+        self.approve()
+        self.assertEqual(self.code, 0, self.err)
+        comments = self.github()["comments"]["4"]
+        self.assertEqual([c["id"] for c in comments], [7, 40])
+        marker = triage.read_marker(comments[1]["body"])
+        self.assertEqual((marker["importance"], marker["importance_why"], marker["seen"]),
+                         ("medium", "less than we thought", 7))
+        self.assertNotIn("milestone", marker)
+        saved = [f for f in os.listdir(self.out) if f.startswith("undo-")]
+        bodies = [json.load(open(os.path.join(self.out, f), encoding="utf-8")) for f in saved]
+        self.assertIn({"body": before}, bodies)
+
+    def test_comment_text(self):
+        self.scenario()
+        out, _ = self.listing()
+        body = triage.comment_body(dict(RATING, importance="medium", urgency="high", due="2026-12-24", size="S",
+                                        who="waiting", waiting_for="legal", recheck="2027-01-05",
+                                        verdict="keep", verdict_why="demo"),
+                                   ["importance: medium", "urgency: high", "size: S"], "2026-12-17", "{}")
+        self.assertEqual(body.splitlines(), [
+            "**Triage 2026-12-17: Now**", "",
+            "- Importance: importance: medium · core",
+            "- Urgency: urgency: high · no date · due 2026-12-24",
+            "- Size: size: S",
+            "- Waiting for: legal",
+            "- Recheck on: 2027-01-05",
+            "- Verdict: keep · demo", "", "{}"])
+        self.assertIn("\n      **Triage 2026-12-17: Now**\n", out)  # issue 2, shown indented
+
+    def test_changed_meanwhile_is_skipped(self):
+        self.scenario()
+        _, good = self.listing()
+        state = self.github()
+        for item in state["issues"]:
+            if item["number"] == 2:
+                item["updated_at"] = "2026-12-17T09:00:00Z"  # edited by someone after the fetch
+            if item["number"] == 3:
+                item["state"] = "closed"  # closed by someone; updated_at left alone on purpose
+        with open(self.state, "w") as handle:
+            json.dump(state, handle)
+        out = self.apply(good)
+        self.assertEqual(self.code, 1, out)
+        touched = {c["path"] for c in self.writes()}
+        self.assertFalse([p for p in touched if "/issues/2" in p or "/issues/3" in p], touched)
+        self.assertIn("repos/o/n/issues/4/labels", touched)
+        self.assertNotIn("repos/o/n/milestones/2", touched)  # #2 still sits in it
+        self.assertIn("#2", out)
+        self.assertIn("#3", out)
+        self.assertIn('"Done"', out)
+        self.assertEqual(self.github()["milestones"][1]["state"], "open")
+
+    def test_second_apply_with_same_id_writes_nothing(self):
+        self.scenario()
+        _, good = self.listing()
+        self.apply(good)
+        self.assertEqual(self.code, 0, self.err)
+        count = len(self.writes())
+        out = self.apply(good)
+        self.assertEqual(self.code, 1, out)
+        self.assertIn("fetch", out + self.err)
+        self.assertEqual(len(self.writes()), count)
+        self.apply()
+        self.assertEqual(self.code, 1)
+
+    def test_second_run_is_empty(self):
+        self.scenario()
+        out = self.approve()
+        self.assertEqual(self.code, 0, out + self.err)
+        again = self.run_cmd(today="2026-12-24")
+        self.lines = [line for line in again.stdout.decode("utf-8").splitlines() if line.startswith("#")]
+        self.assertEqual(self.states(), {1: "unchanged", 2: "unchanged", 4: "unchanged", 5: "unchanged"})
+        self.clear_log()
+        out = self.apply()
+        self.assertEqual(self.code, 0, out + self.err)
+        self.assertIn("Nothing to change", out)
+        self.assertIsNone(ID.search(out))
+        self.assertEqual(self.writes(), [])
+
+    def test_stops_at_failure_then_resumes(self):
+        self.scenario()
+        self.approve()
+        self.assertEqual(self.code, 0, self.err)
+        clean_end = self.end_state()
+        for write in (4, 1, 6, 9, 18):
+            with self.subTest(write=write):
+                self.setUp()
+                self.scenario(fail_on_write=write)
+                out = self.approve()
+                self.assertEqual(self.code, 1, out)
+                self.assertIn("Not done", out)
+                before = len(self.writes())
+                again = self.run_cmd()
+                self.assertEqual(again.returncode, 0, again.stderr)
+                self.clear_log()
+                out = self.approve()
+                self.assertEqual(self.code, 0, out + self.err)
+                self.assertTrue(before > 0)
+                self.assertEqual(self.end_state(), clean_end)
+
+    def test_unreadable_output_stops(self):
+        self.scenario(garble_on_write=2)
+        out = self.approve()
+        self.assertEqual(self.code, 1, out)
+        self.assertIn("Not done", out)
+        self.assertEqual(len(self.writes()), 2)
+
+    def test_answer_without_fields_stops(self):
+        self.scenario(hollow_on_write=4)  # the milestone is created, but the answer has no number
+        out = self.approve()
+        self.assertEqual(self.code, 1, out + self.err)
+        self.assertNotIn("Traceback", self.err)
+        self.assertIn("Not done", out)
+        self.assertIn('create milestone "M2 · Next"', out.split("Not done")[1])
+        self.assertEqual(len(self.writes()), 4)
+
+    def test_shell_characters_do_no_harm(self):
+        nasty = "$(touch pwned1) `touch pwned2`; touch pwned3 ' \" \\ |"
+        scheme = json.loads(json.dumps(SCHEME))
+        scheme["urgency"]["low"] = "it's $(touch pwned4)"
+        one = issue(1, title=nasty + "\nsecond line", labels=["bug"])
+        self.run_fetch([one], labels=["bug"])
+        snapshot = self.end_state()
+        self.rate({1: dict(importance_why="a `$(touch pwned5)` b")}, scheme=scheme)
+        out, good = self.listing()
+        self.assertIn("pwned1", out)
+        self.assertNotIn("\nsecond line", out)
+        out = self.apply(good, cwd=self.tmp)
+        self.assertEqual(self.code, 0, out + self.err)
+        self.assertIn("it's $(touch pwned4)", self.issue_labels(1))
+        undo = [line[len("undo: "):] for line in out.splitlines() if line.startswith("undo: ")]
+        for command in reversed(undo):
+            done = subprocess.run(["sh", "-c", command], env=self.env(), cwd=self.tmp, capture_output=True)
+            self.assertEqual(done.returncode, 0, (command, done.stderr))
+        self.assertEqual(self.end_state(), snapshot)
+        self.assertFalse([f for f in os.listdir(self.tmp) if f.startswith("pwned")])
+
+    def test_undo_lines_restore_everything(self):
+        self.scenario()
+        snapshot = self.end_state(keep_reason=False)
+        out = self.approve()
+        self.assertEqual(self.code, 0, out + self.err)
+        undo = [line[len("undo: "):] for line in out.splitlines() if line.startswith("undo: ")]
+        for command in reversed(undo):
+            done = subprocess.run(["sh", "-c", command], env=self.env(), cwd=self.tmp, capture_output=True)
+            self.assertEqual(done.returncode, 0, (command, done.stderr))
+        self.assertEqual(self.end_state(keep_reason=False), snapshot)
+
+    def test_marker_with_arrow_round_trips(self):
+        one = issue(1)
+        self.run_fetch([one])
+        self.rate({1: dict(importance_why="a --> b <!-- c")})
+        self.approve()
+        self.assertEqual(self.code, 0, self.err)
+        body = self.github()["comments"]["1"][0]["body"]
+        self.assertEqual((body.count("-->"), body.count("<!--")), (1, 1))
+        self.assertIn("a --&gt; b &lt;!-- c", body)  # the visible reason cannot open or close a comment
+        self.run_cmd(today="2026-12-20")
+        data = self.stored("issues.json")
+        self.assertEqual(data["issues"][0]["triage_state"], "unchanged")
+        self.assertEqual(data["issues"][0]["marker"]["importance_why"], "a --> b <!-- c")
+        self.assertIn("Nothing to change", self.apply())
+
+    def test_ctrl_c_says_what_is_left(self):
+        self.scenario()
+        _, good = self.listing()
+        real, count = triage.gh, [0]
+
+        def interrupted(method, path, body=None):
+            if method != "GET":
+                count[0] += 1
+                if count[0] == 2:
+                    raise KeyboardInterrupt
+            return real(method, path, body)
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, self.env()), mock.patch.object(triage, "gh", interrupted), \
+                contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as stop:
+            triage.main(["apply", "--dir", self.out, "--approved", good, "--pause", "0"])
+        self.assertNotEqual(stop.exception.code, 0)
+        self.assertIn("Not done", out.getvalue())
+        self.assertIn("urgency: high", out.getvalue().split("Not done")[1])
+        self.assertEqual(len(self.writes()), 1)
 
 
 if __name__ == "__main__":
