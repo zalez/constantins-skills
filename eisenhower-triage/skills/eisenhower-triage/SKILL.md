@@ -18,7 +18,7 @@ Every run rates all open issues. Tokens and attention are scarce, yet quality st
 2. Make a working folder outside the repo (`mktemp -d`); call it DIR. To resume an earlier run, reuse its DIR.
 3. Run `T fetch --repo OWNER/NAME --dir DIR`.
 
-Done when it printed the repo line (push access, private), the labels, the milestones and one line per open issue: `#number`, state, labels, milestone, title. The state says what to do with the issue in step 3.
+Done when it printed the repo line (push access, private), the labels, the milestones and one line per open issue: `#number`, state, labels, milestone, title. The state says what to do with the issue in step 3. In a reused DIR, each `taken from GitHub` line is a change someone made on GitHub by hand; it replaced the value in `ratings.json`. Tell the user.
 
 ## 2. Read
 
@@ -41,7 +41,7 @@ Edit `DIR/ratings.json`, which `fetch` drafted: `scheme` maps levels to label na
 
 **By state:**
 - `unchanged`: keep the rating as it is.
-- `corrected`: the user changed a label by hand. Set that scale to the level of the label now on the issue; the user's level stands. For a hand-set urgent, take the `due` or `weekly_cost` from the issue text, else ask the user for it.
+- `corrected`: the user changed or added a label by hand. Set that scale to the level of the hand-set label; the user's level stands. When `show` says "set by hand" and the issue carries two levels of one scale, ask the user which one stands. For a hand-set urgent, take the `due` or `weekly_cost` from the issue text, else ask the user for it.
 - `new`, `changed`, `recheck`: rate it. A kept issue (`verdict: keep`) stays kept unless it is `changed`.
 
 A complete entry (invented); the `_why` fields hold the reasons, written in the language of the repo's issues:
@@ -70,7 +70,7 @@ Done when every open issue has a rating and `T show --dir DIR` exits 0. When it 
 
 ## 4. Show
 
-Run `T show --dir DIR` (and `T show --dir DIR --view map` when the user asks for the map) and `T apply --dir DIR > DIR/list-1.txt`; the last line of the list is its id, the line above it the summary with the counts. Then answer, in the user's language:
+Run `T show --dir DIR` (and `T show --dir DIR --view map` when the user asks for the map) and `T apply --dir DIR > DIR/list-1.txt`; the last line of the list is its id, the line above it the summary with the counts. A list that says `Nothing to change.` has no id: show the views and ask nothing. Otherwise answer, in the user's language:
 
 1. The matrix: Now, Next, Planned, Quick, Neither, and the Moved list when there is one. Next is picked by `show`: the first three of Planned by importance, urgency, stage position, size and number, leaving out waiting ones.
    When the user asked for the map, it follows the matrix, with long titles shortened.
@@ -95,17 +95,19 @@ Example (invented):
 
 The user corrects by dependency ("this is a precursor to all later work") or by time window ("I need this before the next monthly run": set `due`). A kept `neither` issue gets `verdict: keep` and the user's reason. After each correction: `T show --dir DIR`, then `T apply --dir DIR > DIR/list-2.txt` and `diff DIR/list-1.txt DIR/list-2.txt`.
 
-- A yes with a correction ("yes, but not 12"): when the diff touches only the corrected issues (and labels they newly need), the summary and the id line, that yes covers the new list; apply it.
-- Otherwise show the new list in short form and ask again.
+- "Not 12" means leave #12 alone: add `"skip": true` to its rating and keep its other fields. Nothing is written for it; the views mark it `left alone`.
+- "Keep 12 open" means `verdict: keep`, with the user's own words as `verdict_why`.
+- A yes with only such exceptions ("yes, but not 12") covers the new list when the diff touches only those issues, labels no longer needed, the summary and the id line; apply it.
+- Every other correction: show the new list in short form and ask again.
 
 Done when the user said yes to the content of one list.
 
 ## 6. Apply
 
-Run `T apply --dir DIR --approved ID` with the id of the list the user said yes to, and no other.
+Run `T apply --dir DIR --approved ID` with the id of the list the user said yes to, and no other. With about 100 changed issues or more it runs longer than a command may: run it in the background.
 
 - **Refused**: the list changed since. Show it again and ask.
-- **Skipped** issues changed on GitHub after the fetch. Fetch again into the same DIR, check their ratings, show the new list and ask.
-- **Failed** or **held** steps: relay each one as printed.
+- **Already been used**: this DIR wrote to GitHub before. Fetch again.
+- **Failed**, **held** or **skipped** (an issue changed on GitHub after the fetch): relay each item as printed. Then fetch again into the same DIR, check the skipped issues' ratings, show the new list and ask again: the approved id is the only list a yes covers. GitHub allows about 500 new items an hour, so a big run can stop on that limit; resuming after an hour, with a new yes, is normal.
 
-Done when the output ends in `All done.`, or every skipped, failed and held item is relayed. Tell the user that each write printed an undo line, and that undo runs from the last line up.
+Done when the output ends in `All done.`, or every skipped, failed and held item is relayed. Tell the user the path of the undo file `apply` printed, and that undo runs from its last line up.
