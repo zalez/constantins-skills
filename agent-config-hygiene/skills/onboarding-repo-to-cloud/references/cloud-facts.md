@@ -72,6 +72,8 @@ exit 0
 ```
 
 - Claude sees a start hook's stdout, and never its stderr when the hook exits 0 ([hooks](https://code.claude.com/docs/en/hooks.md#exit-code-0); *seen*: a Node warning on stderr went unnoticed). Progress goes to stderr, and one line to stdout for anything that is missing or failed.
+- A script with `set -e` stops at the first failure and never reaches a summary at its end. Print that line from an `EXIT` trap, and let the hook exit 0.
+- A `PATH` line written to `CLAUDE_ENV_FILE` holds for the whole session (*seen*: Node 24 came first from the start).
 - With uv, use `uv sync --inexact`: it leaves packages installed by hand alone. Where the user's server has `mise`, let the script run `mise install`, with a `mise.toml` that pins CI's versions.
 - Install the git hooks here too, if the project has any.
 - Keep credentials out of it.
@@ -79,7 +81,7 @@ exit 0
 
 ## Git and GitHub
 
-- `origin` is the plain GitHub URL, and the session works on its own `claude/…` branch (*seen*). It is told to push that branch and to open a PR only when asked (*seen*). If the user wants a PR every time, the repo's `CLAUDE.md` has to say so.
+- `origin` is the plain GitHub URL, and the session works on its own `claude/…` branch (*seen*). It is told to push that branch and to open a PR only when asked (*seen*). If the user wants a PR every time, the repo's `CLAUDE.md` has to say so, and the session then opens it without asking, through `gh api` (*seen*). Let the file also say who merges: a merge command built on `gh pr` does not work there.
 - `gh pr`, `gh issue` and `gh repo view` fail with a 403, because they use GraphQL (*seen*). `gh api repos/<owner>/<repo>/…` works for the session's own repo.
 - The proxy refuses branch deletions, and pushes of anything but a branch, such as a tag ([GitHub proxy](https://code.claude.com/docs/en/cloud-environments.md#github-proxy)).
 - The machine is Linux: laptop commands in `CLAUDE.md` that only work on macOS need a form that runs on both.

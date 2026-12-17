@@ -188,9 +188,10 @@ It stays Claude Code-only: here the gate is the point.
 
 ## Status
 
-`onboarding-repo-to-cloud` is new. Its script is tested and its facts are checked
-against the Claude Code docs, but it has not yet onboarded a real project. How its
-upkeep block behaves over weeks of work is unknown.
+`onboarding-repo-to-cloud` has onboarded two of its author's projects in December
+2026. The first cloud session in one of them needed three manual fixes. After a second
+run of the skill, a fresh session passed every check without any. How its upkeep block
+behaves over weeks of work is unknown.
 
 The other two `agent-config-hygiene` skills have been run against real configuration —
 the consolidation skill produced the setup described in its `EXAMPLE.md`, and the
