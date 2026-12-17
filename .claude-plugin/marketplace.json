@@ -33,6 +33,13 @@
       "version": "0.1.0",
       "source": "./coding-workflow",
       "author": { "name": "Constantin Gonzalez", "email": "constantin@glez.de" }
+    },
+    {
+      "name": "eisenhower-triage",
+      "description": "Rate a GitHub repo's open issues by importance and urgency, suggest milestones, recommend closing what is neither, and write labels only after a yes",
+      "version": "0.1.0",
+      "source": "./eisenhower-triage",
+      "author": { "name": "Constantin Gonzalez", "email": "constantin@glez.de" }
     }
   ],
   "version": "0.1.0"

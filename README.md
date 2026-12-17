@@ -13,6 +13,7 @@ Add the marketplace once, then enable only the plugins you want:
 /plugin install prompting@constantins-skills
 /plugin install decision-velocity@constantins-skills
 /plugin install coding-workflow@constantins-skills
+/plugin install eisenhower-triage@constantins-skills
 ```
 
 Plugins are grouped by theme rather than shipped as one bundle, because
@@ -160,6 +161,80 @@ Both are shortened versions of the skills of the same name in
 [superpowers-extended-cc](https://github.com/pcvelz/superpowers). If you have
 superpowers installed, the two sets claim the same jobs: turn one of them off.
 
+### eisenhower-triage
+
+A backlog only grows. Nobody closes an issue that might matter someday, so after a
+year the list is long and nobody can say what to do next. And the request that
+fixes it ("go through the open issues and tell me what matters") gets typed again
+in every repo.
+
+**eisenhower-triage** — one run rates every open issue of a GitHub repo twice:
+how bad would it be never to do it (importance), and what does each week of
+waiting cost (urgency). It suggests a milestone for each issue, recommends closing
+what is neither important nor urgent, and shows you the result. A small script
+reads and writes GitHub through `gh api`; Claude does the judging.
+
+What sets it apart from a priority label: **urgent needs proof**, either a date or
+a named cost per week. "Nothing is urgent" is a normal result. And the issues that
+are neither important nor urgent get a recommendation to close, each with a reason
+and a condition for reopening, because that is where a backlog shrinks.
+
+Two views of the same ratings, shown here as `show` prints them for an invented
+repo `acme/garden`. The matrix is the default:
+
+```markdown
+# Matrix on acme/garden
+
+## Now
+- (none)
+
+## Next
+- #4 CSV import · M · M1 · Basics · agent · every later import needs it
+- #7 Sync resumes after sleep · S · M1 · Basics · agent · lost edits
+- #9 Shared lists · M · M2 · Sharing · agent · asked for most
+
+## Planned
+- #12 Invite by link · S · M2 · Sharing · waiting for #9 · follows shared lists
+- #3 Offline mode · L · M2 · Sharing · agent · helps on trains
+- #11 Setup guide · S · Docs · agent · new users get stuck
+
+## Quick
+- (none)
+
+## Neither
+- #2 Print view in dark mode · S · no milestone · agent · dark mode users print rarely · close: no request in ten months · reopen when: a user asks
+
+## Done
+- (none)
+```
+
+The story map, on request, puts the stages (milestones) side by side from left to
+right, themes after them, and hangs the issues below them, one row per quadrant:
+
+| | M1 · Basics | M2 · Sharing | Theme: Docs | No milestone |
+| --- | --- | --- | --- | --- |
+| Now |  |  |  |  |
+| Planned | #4 CSV import (M)<br>#7 Sync resumes after sleep (S) | #9 Shared lists (M)<br>#12 Invite by link (S)<br>#3 Offline mode (L) | #11 Setup guide (S) |  |
+| Quick |  |  |  |  |
+| Neither |  |  |  | #2 Print view in dark mode (S) → close |
+
+How it stays safe:
+
+- Nothing is written before you say yes. You see the list of changes first, and
+  can answer "yes, but not 12".
+- What is written is exactly the list you approved. If the list itself changed,
+  nothing is written. An issue that changed on GitHub since the look is skipped
+  and reported; the rest of the list is written.
+- Each write prints the line that undoes it, and saves it in an undo file.
+
+Its memory is one comment per issue, holding the ratings and the reasons. In a
+public repo those reasons are public: the skill says so before it asks. Later runs
+only rate what is new or changed; a label you change by hand counts as a
+correction and wins.
+
+Needs Python 3.9 or newer and a signed-in `gh`. Without push access it shows the
+views and changes nothing.
+
 ## Why some skills are typed and the others fire on their own
 
 Invocation choice follows **frequency**, with one exception.
@@ -168,6 +243,9 @@ Invocation choice follows **frequency**, with one exception.
 `writing-plans` and `subagent-driven-development` are model-invoked: each fires on
 situations you wouldn't think to name. They pay their description in context in every
 session for that.
+
+`eisenhower-triage` fires on its own for a different reason: people ask for it in
+their own words ("what should I work on next in this repo?"), not by command name.
 
 `consolidating-skill-systems` is user-invoked (`disable-model-invocation: true`):
 a once-a-year exercise you arrive at deliberately. It costs **zero** context and
@@ -213,6 +291,11 @@ across many projects. Expect the wording to keep moving once it meets real work.
 `coding-workflow` has been in use since October 2026 in more than a dozen of its
 author's projects, but by nobody else yet. It names the models `opus` and `sonnet`
 for its subagents.
+
+`eisenhower-triage` is new. In December 2026 it rated two of its author's repos with 14
+open issues each and wrote its list to one of them; a second run there found nothing
+left to change. Nobody else has used it yet, so expect the wording and the rating rules
+to move.
 
 ## License
 
