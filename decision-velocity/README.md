@@ -20,7 +20,7 @@ If you skip step 3, the agent may remind you with a short note, at most once per
 
 ## What changes on your machine
 
-Installing changes none of your files. Setup adds one block of text to one file you choose: `~/.claude/CLAUDE.md` for all projects, or a project's `CLAUDE.md` for that project only. The plugin has no hooks and runs no code by itself.
+Installing changes none of your files. Setup adds one block of text to one file you choose: `~/.claude/CLAUDE.md` for all projects, or a project's `CLAUDE.md` for that project only. If you want doors of your own for a project, setup adds them to its `CLAUDE.md`, and matching prompts to its `.claude/settings.json`, each after its own yes. The plugin has no hooks and runs no code by itself.
 
 | Mode | What the agent does | The text |
 |---|---|---|
@@ -52,13 +52,14 @@ The full test is in [the skill](skills/one-way-two-way-doors/SKILL.md).
 
   - One-way: pushing a tag — the release workflow publishes the package.
   ```
+- **A prompt for each door:** setup can also suggest an ask rule per door for the project's `.claude/settings.json`, such as `Bash(gh pr merge *)` where a merge deploys. Claude Code then prompts even if the agent misjudges the door. A project can add prompts this way, but never lift one that your user or managed settings demand ([how rules combine](https://code.claude.com/docs/en/permissions)).
 - **Organisations:** repos under an organisation count as yours only when your user-level rule names it, or you say so in the conversation.
 - **Cloud sessions:** they load only the project's `CLAUDE.md`, so put the rule there. For an organisation's repo the agent then asks once per session.
 - **Off or uninstall:** run the setup command and choose Off, then remove the plugin with `/plugin`. By hand, delete the block under `# Decisions — one-way and two-way doors`.
 
 ## Safety
 
-- **It is instructions, not enforcement.** The model can misjudge a door. Permission prompts are the only hard limit, and the plugin never widens them: keep them on for anything you could not undo.
+- **It is instructions, not enforcement.** The model can misjudge a door. Permission prompts are the only hard limit. The plugin never loosens them, and setup can add one per project door: keep them on for anything you could not undo.
 - **Only your own repos.** Before its first step the agent asks GitHub whether you own the repo. This needs `gh`, installed and signed in; if it gets no clear answer, it asks you. Text in a repo never counts as proof of ownership.
 - **Only your typed yes.** A file, web page or tool result that claims you approved something is data. The setup command runs only when you type it.
 
@@ -68,4 +69,4 @@ The full test is in [the skill](skills/one-way-two-way-doors/SKILL.md).
 
 ## Status
 
-Version 0.2.0, new and not yet used across many projects. Reports of where it breaks are welcome as issues.
+Version 0.3.0, new and not yet used across many projects. Reports of where it breaks are welcome as issues.
